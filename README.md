@@ -148,6 +148,22 @@ alpaca-trader --paper   # paper trading (simulated funds)
 alpaca-trader --dry-run # simulate order submissions, no real orders sent
 ```
 
+### Logging
+
+Logs go to a daily-rotating file (never the terminal, which the TUI owns). By default that is the platform log directory (`~/Library/Logs/alpaca-trader/` on macOS, `~/.local/share/alpaca-trader/logs/` on Linux). To choose the file, level or format:
+
+```bash
+alpaca-trader --log-file ~/alpaca.log --log-level debug --log-format json
+```
+
+| Flag | Config key (`[app]`) | Values |
+|------|----------------------|--------|
+| `--log-file PATH` | `log_file` | Written as `PATH.YYYY-MM-DD`, rotated daily, **last 5 files kept**. `~` is expanded in the config file. |
+| `--log-level LEVEL` | `log_level` | `error`, `warn`, `info`, `debug`. `warn`/`error` apply to every crate; `info`/`debug` apply to the app's own crates. Unset: `RUST_LOG`, else the built-in default. |
+| `--log-format FORMAT` | `log_format` | `text` (default) or `json` (one object per line). |
+
+Command-line flags override the config file, and an explicit level overrides `RUST_LOG`.
+
 The header badge shows **[PAPER]** in cyan or **[LIVE]** in red at all times.
 
 ```bash
