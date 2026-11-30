@@ -5,9 +5,47 @@ on:
     tags: ["v*"]
 
 jobs:
-  upload-assets:
+  create-release:
+    name: Create release
+    runs-on: ubuntu-latest
     permissions:
-      contents: write   # required to create a GitHub Release and upload assets
+      contents: write   # required to create the GitHub Release
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Fail before anything is published if the tag, Cargo.toml, CHANGELOG.md
+      # and RELEASE_NOTES.md do not all describe the same release.
+      - name: Check the tag matches the version and notes
+        run: .github/scripts/check-release.sh "$TAG"
+
+      # The release body is RELEASE_NOTES.md, verbatim. If the release already
+      # exists (created by hand, or this is a re-run) its title and notes are
+      # replaced with the file's, so the file stays the source of truth.
+      # A tag with a suffix such as v1.0.0-rc1 is marked as a pre-release.
+      - name: Create or update the release
+        run: |
+          prerelease=false
+          if [[ "$TAG" == *-* ]]; then prerelease=true; fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Release $TAG" \
+              --notes-file RELEASE_NOTES.md \
+              --prerelease="$prerelease"
+          else
+            gh release create "$TAG" \
+              --verify-tag \
+              --title "Release $TAG" \
+              --notes-file RELEASE_NOTES.md \
+              --prerelease="$prerelease"
+          fi
+
+  upload-assets:
+    needs: create-release
+    permissions:
+      contents: write   # required to upload assets to the release
 
     strategy:
       matrix:
