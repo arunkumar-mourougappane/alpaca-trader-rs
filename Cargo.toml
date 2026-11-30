@@ -10,7 +10,6 @@ authors = [
 license = "MIT"
 description = "Alpaca Markets trading toolkit — async REST client library and interactive TUI trading terminal"
 repository = "https://github.com/arunkumar-mourougappane/alpaca-trader-rs"
-homepage = "https://github.com/arunkumar-mourougappane/alpaca-trader-rs"
 documentation = "https://docs.rs/alpaca-trader-rs"
 readme = "README.md"
 keywords = ["alpaca", "trading", "finance", "tui", "rest"]
