@@ -45,7 +45,7 @@ An Alpaca Markets trading toolkit for Rust — ships as both an **integratable l
 | Order Entry modal — Side, Type (Market/Limit/Stop/Stop-Limit/Trailing Stop), TIF, Extended Hours | ✅ |
 | Bracket orders — take-profit and stop-loss legs on Market/Limit orders | ✅ |
 | Watchlist price alerts — above/below threshold, status flash + terminal bell, persisted to disk | ✅ |
-| Symbol Detail / Position Detail modal — OHLCV, intraday chart, crosshair, asset flags, watchlist toggle | ✅ |
+| Symbol Detail / Position Detail modal — OHLCV, intraday chart, crosshair, asset flags, watchlist toggle, news headlines | ✅ |
 | Global symbol search (Ctrl-F / `/`) | ✅ |
 | In-app Preferences modal (`P`) — App, UI, Stream, Notifications, Safety, Proxy, and Credentials sections | ✅ |
 | Configurable chart marker style (braille / dot / block / bar / half-block) | ✅ |

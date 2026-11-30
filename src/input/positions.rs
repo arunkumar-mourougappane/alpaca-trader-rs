@@ -18,6 +18,7 @@ pub(crate) fn handle_positions_key(app: &mut App, key: crossterm::event::KeyEven
                 let _ = app
                     .command_tx
                     .try_send(crate::commands::Command::FetchIntradayBars(symbol.clone()));
+                app.request_news(&symbol);
                 app.modal = Some(Modal::PositionDetail { symbol });
             }
         }

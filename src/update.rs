@@ -128,6 +128,13 @@ pub fn update(app: &mut App, event: Event) {
                 .insert(symbol.clone(), Instant::now());
             app.intraday_bars.insert(symbol, bars);
         }
+        Event::NewsReceived { symbol, articles } => {
+            app.news_failed.remove(&symbol);
+            app.news_cache.insert(symbol, articles);
+        }
+        Event::NewsFailed(symbol) => {
+            app.news_failed.insert(symbol);
+        }
         Event::FetchStarted => app.request_started(),
         Event::FetchComplete => app.request_finished(),
         Event::Tick => {
@@ -4468,5 +4475,224 @@ mod tests {
             Some(Modal::ConfirmAccountToggle { .. })
         ));
         assert!(app.pending_account_switch.is_none());
+    }
+
+    // ── symbol detail: news feed ─────────────────────────────────────────────
+
+    fn news_article(headline: &str, url: Option<&str>) -> crate::types::NewsArticle {
+        crate::types::NewsArticle {
+            headline: headline.into(),
+            source: "reuters".into(),
+            created_at: "2026-05-12T13:30:00Z".into(),
+            url: url.map(String::from),
+        }
+    }
+
+    fn app_with_news(headlines: &[&str]) -> App {
+        let mut app = make_test_app();
+        app.modal = Some(Modal::SymbolDetail("AAPL".into()));
+        app.news_cache.insert(
+            "AAPL".into(),
+            headlines
+                .iter()
+                .map(|h| news_article(h, Some("https://example.com/x")))
+                .collect(),
+        );
+        app
+    }
+
+    #[test]
+    fn news_received_event_populates_cache_and_clears_failure() {
+        let mut app = make_test_app();
+        app.news_failed.insert("AAPL".into());
+        update(
+            &mut app,
+            Event::NewsReceived {
+                symbol: "AAPL".into(),
+                articles: vec![news_article("One", None)],
+            },
+        );
+        assert_eq!(app.news_cache["AAPL"].len(), 1);
+        assert!(!app.news_failed.contains("AAPL"));
+    }
+
+    #[test]
+    fn news_failed_event_marks_failure_without_caching() {
+        let mut app = make_test_app();
+        update(&mut app, Event::NewsFailed("AAPL".into()));
+        assert!(app.news_failed.contains("AAPL"));
+        assert!(!app.news_cache.contains_key("AAPL"));
+    }
+
+    #[test]
+    fn opening_symbol_detail_from_watchlist_requests_news() {
+        let (mut app, mut cmd_rx) = app_with_rx();
+        app.active_tab = Tab::Watchlist;
+        app.watchlist = Some(make_watchlist(&["AAPL"]));
+        app.watchlist_state.select(Some(0));
+        update(&mut app, key(KeyCode::Enter));
+
+        let mut cmds = vec![];
+        while let Ok(c) = cmd_rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Command::FetchNews(s) if s == "AAPL")),
+            "expected FetchNews for AAPL, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn opening_symbol_detail_from_global_search_requests_news() {
+        let (mut app, mut cmd_rx) = app_with_rx();
+        app.modal = Some(Modal::GlobalSearch {
+            query: "TSLA".into(),
+        });
+        update(&mut app, key(KeyCode::Enter));
+
+        let mut cmds = vec![];
+        while let Ok(c) = cmd_rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Command::FetchNews(s) if s == "TSLA")),
+            "expected FetchNews for TSLA, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn reopening_symbol_detail_uses_cached_news_without_refetching() {
+        let (mut app, mut cmd_rx) = app_with_rx();
+        app.news_cache
+            .insert("AAPL".into(), vec![news_article("Cached", None)]);
+        app.news_selected = 3;
+        app.request_news("AAPL");
+
+        assert_eq!(app.news_selected, 0, "selection resets on open");
+        while let Ok(c) = cmd_rx.try_recv() {
+            assert!(
+                !matches!(c, Command::FetchNews(_)),
+                "cached symbol must not be refetched"
+            );
+        }
+    }
+
+    #[test]
+    fn reopening_after_failure_retries_the_fetch() {
+        let (mut app, mut cmd_rx) = app_with_rx();
+        app.news_failed.insert("AAPL".into());
+        app.request_news("AAPL");
+
+        assert!(!app.news_failed.contains("AAPL"));
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(Command::FetchNews(s)) if s == "AAPL"
+        ));
+    }
+
+    #[test]
+    fn j_and_k_scroll_news_selection_within_bounds() {
+        let mut app = app_with_news(&["a", "b", "c"]);
+        update(&mut app, key(KeyCode::Char('j')));
+        update(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.news_selected, 2);
+        update(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.news_selected, 2, "j clamps at the last headline");
+        update(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.news_selected, 1);
+        update(&mut app, key(KeyCode::Char('k')));
+        update(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.news_selected, 0, "k clamps at the first headline");
+    }
+
+    #[test]
+    fn down_and_up_arrows_also_scroll_news() {
+        let mut app = app_with_news(&["a", "b"]);
+        update(&mut app, key(KeyCode::Down));
+        assert_eq!(app.news_selected, 1);
+        update(&mut app, key(KeyCode::Up));
+        assert_eq!(app.news_selected, 0);
+    }
+
+    #[test]
+    fn j_with_no_news_keeps_selection_at_zero_and_modal_open() {
+        let mut app = make_test_app();
+        app.modal = Some(Modal::SymbolDetail("AAPL".into()));
+        update(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.news_selected, 0);
+        assert!(matches!(app.modal, Some(Modal::SymbolDetail(_))));
+    }
+
+    #[test]
+    fn enter_with_no_news_reports_nothing_to_copy() {
+        let mut app = make_test_app();
+        app.modal = Some(Modal::SymbolDetail("AAPL".into()));
+        update(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.current_status_text(), "No news to copy");
+        assert!(matches!(app.modal, Some(Modal::SymbolDetail(_))));
+    }
+
+    #[test]
+    fn enter_on_article_without_link_says_so() {
+        let mut app = make_test_app();
+        app.modal = Some(Modal::SymbolDetail("AAPL".into()));
+        app.news_cache
+            .insert("AAPL".into(), vec![news_article("No link", None)]);
+        update(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.current_status_text(), "This article has no link");
+    }
+
+    #[test]
+    fn enter_on_article_with_link_attempts_clipboard_copy_and_keeps_modal() {
+        let mut app = app_with_news(&["a"]);
+        update(&mut app, key(KeyCode::Enter));
+        let status = app.current_status_text();
+        // The clipboard is unavailable on headless CI, so accept either outcome.
+        assert!(
+            status.contains("Copied article link") || status.to_lowercase().contains("clipboard"),
+            "unexpected status: {status:?}"
+        );
+        assert!(matches!(app.modal, Some(Modal::SymbolDetail(_))));
+    }
+
+    #[test]
+    fn opening_position_detail_requests_news() {
+        let (mut app, mut cmd_rx) = positions_app();
+        update(&mut app, key(KeyCode::Enter));
+
+        let mut cmds = vec![];
+        while let Ok(c) = cmd_rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Command::FetchNews(s) if s == "AAPL")),
+            "expected FetchNews for AAPL, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn position_detail_scrolls_news_and_enter_copies_link() {
+        let mut app = make_test_app();
+        app.modal = Some(Modal::PositionDetail {
+            symbol: "AAPL".into(),
+        });
+        app.news_cache.insert(
+            "AAPL".into(),
+            vec![
+                news_article("a", Some("https://example.com/a")),
+                news_article("b", None),
+            ],
+        );
+
+        update(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.news_selected, 1);
+        update(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.current_status_text(), "This article has no link");
+        update(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.news_selected, 0);
+        assert!(matches!(app.modal, Some(Modal::PositionDetail { .. })));
     }
 }

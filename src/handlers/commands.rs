@@ -10,6 +10,9 @@ use crate::commands::Command;
 use crate::events::Event;
 use crate::types::{OrderRequest, StopLossLeg, TakeProfitLeg, TimeInForce};
 
+/// Number of headlines requested per symbol.
+const NEWS_LIMIT: u32 = 10;
+
 /// Exposed for testing — executes a single command without the loop.
 #[cfg(test)]
 pub(crate) async fn execute_one(
@@ -207,6 +210,19 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
                             bars: vec![],
                         })
                         .await;
+                }
+            }
+        }
+
+        Command::FetchNews(symbol) => {
+            info!(symbol = %symbol, "fetching news");
+            match client.get_news(&symbol, NEWS_LIMIT).await {
+                Ok(articles) => {
+                    let _ = tx.send(Event::NewsReceived { symbol, articles }).await;
+                }
+                Err(e) => {
+                    warn!(error = %e, symbol = %symbol, "news fetch failed");
+                    let _ = tx.send(Event::NewsFailed(symbol)).await;
                 }
             }
         }
@@ -811,5 +827,69 @@ mod tests {
         assert!(msg.contains("TSLA"), "message should include symbol");
         assert!(msg.contains("sell"), "message should include side");
         assert!(msg.contains('5'), "message should include qty");
+    }
+
+    #[tokio::test]
+    async fn fetch_news_emits_news_received() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1beta1/news"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "news": [{
+                    "headline": "Headline one",
+                    "source": "reuters",
+                    "created_at": "2026-05-12T13:30:00Z",
+                    "url": "https://example.com/1"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+
+        execute_one(Command::FetchNews("AAPL".into()), &tx, &client, &notify).await;
+
+        let events = collect_events(&mut rx).await;
+        let received = events
+            .iter()
+            .find_map(|e| match e {
+                Event::NewsReceived { symbol, articles } if symbol == "AAPL" => Some(articles),
+                _ => None,
+            })
+            .expect("expected NewsReceived for AAPL");
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].headline, "Headline one");
+    }
+
+    #[tokio::test]
+    async fn fetch_news_api_error_emits_news_failed_not_empty_news() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1beta1/news"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+
+        execute_one(Command::FetchNews("ERR".into()), &tx, &client, &notify).await;
+
+        let events = collect_events(&mut rx).await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::NewsFailed(s) if s == "ERR")),
+            "expected NewsFailed on error"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::NewsReceived { .. })),
+            "a failure must not be reported as an empty (cacheable) result"
+        );
     }
 }

@@ -226,6 +226,7 @@ Both modals share a single unified layout (`render_detail_modal`, 60 × 92% of t
 - **X-axis end label is dynamic** — reflects the timestamp of the last received bar (e.g. `11:47` mid-session) rather than always showing `16:00`; a full day's bars still show `16:00`
 - **Y-axis min/max price labels** — the chart's low/high price for the visible range is printed directly on the axis, so the price scale is readable without needing the crosshair
 - `←`/`→` moves a crosshair over the chart with a tooltip showing the date/time and price at that point (both modals, since the unification in #171)
+- **News** — the bottom of both modals lists up to 10 recent headlines (`headline  (source, age)`) from Alpaca's `GET /v1beta1/news`. Headlines are fetched when the modal opens and cached per symbol for the session (reset on an account switch); a failed fetch is not cached, so reopening retries. `j`/`k` moves the `▸` highlight and `Enter` copies the article link to the clipboard
 
 ---
 
@@ -418,6 +419,8 @@ Since the layout unification (#171), both modals accept the same key set:
 | `s` | Open Order Entry pre-filled with symbol (SELL) |
 | `w` | Toggle symbol in/out of the active watchlist |
 | `←`/`→` | Move intraday chart crosshair |
+| `j`/`k` or `↓`/`↑` | Scroll the news headlines |
+| `Enter` | Copy the highlighted headline's link to the clipboard |
 | `Esc` | Close modal (also clears any active crosshair) |
 
 ---
