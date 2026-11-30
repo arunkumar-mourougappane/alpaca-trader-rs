@@ -4571,12 +4571,10 @@ mod tests {
         app.request_news("AAPL");
 
         assert_eq!(app.news_selected, 0, "selection resets on open");
-        while let Ok(c) = cmd_rx.try_recv() {
-            assert!(
-                !matches!(c, Command::FetchNews(_)),
-                "cached symbol must not be refetched"
-            );
-        }
+        assert!(
+            cmd_rx.try_recv().is_err(),
+            "cached symbol must not be refetched"
+        );
     }
 
     #[test]

@@ -852,15 +852,15 @@ mod tests {
         execute_one(Command::FetchNews("AAPL".into()), &tx, &client, &notify).await;
 
         let events = collect_events(&mut rx).await;
-        let received = events
+        let received: Vec<_> = events
             .iter()
-            .find_map(|e| match e {
-                Event::NewsReceived { symbol, articles } if symbol == "AAPL" => Some(articles),
-                _ => None,
-            })
-            .expect("expected NewsReceived for AAPL");
-        assert_eq!(received.len(), 1);
-        assert_eq!(received[0].headline, "Headline one");
+            .filter(|e| matches!(e, Event::NewsReceived { symbol, .. } if symbol == "AAPL"))
+            .collect();
+        assert_eq!(received.len(), 1, "expected one NewsReceived for AAPL");
+        if let Event::NewsReceived { articles, .. } = received[0] {
+            assert_eq!(articles.len(), 1);
+            assert_eq!(articles[0].headline, "Headline one");
+        }
     }
 
     #[tokio::test]
