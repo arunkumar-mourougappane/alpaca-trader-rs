@@ -223,6 +223,23 @@ Builds and uploads pre-compiled binaries to a GitHub Release across multiple tar
 > publishes binaries for Linux (`x86_64`), macOS Intel, and macOS Apple Silicon.
 > Windows (`x86_64-pc-windows-msvc`) will be added once Windows TUI compatibility is verified.
 
+**Release notes are created by the workflow.** Pushing a `v*` tag first runs a
+`create-release` job, then the asset uploads:
+
+1. `.github/scripts/check-release.sh <tag>` fails the run unless `Cargo.toml`'s version,
+   the first line of `RELEASE_NOTES.md` (`# Release Notes — vX.Y.Z`) and a
+   `## [X.Y.Z]` section in `CHANGELOG.md` all match the tag. Run it locally before
+   tagging.
+2. The release is created with `RELEASE_NOTES.md` as its body and the title
+   `Release vX.Y.Z`. If the release already exists (created by hand, or on a re-run)
+   its title and notes are replaced with the file's. A tag with a suffix such as
+   `v1.0.0-rc1` is marked as a pre-release.
+3. The binaries are then uploaded to that release.
+
+So the steps to release are: merge the `chore(release): prepare vX.Y.Z` commit, then
+`git tag -s vX.Y.Z -m "vX.Y.Z"` on it and `git push origin vX.Y.Z`. The workflow file is
+read from the tagged commit, so changes to it must be merged before the tag.
+
 ```yaml
 name: Release
 on:
