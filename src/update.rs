@@ -228,6 +228,11 @@ fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
             app.cycle_theme();
             app.push_transient_status(format!("Theme: {}", app.current_theme.display_name()));
         }
+        KeyCode::Char('W') => {
+            app.modal = Some(Modal::ConfirmAccountToggle {
+                target: app.toggle_target(),
+            });
+        }
         KeyCode::Char('P') => {
             let mut state = PrefsState::new(&app.prefs);
             state.live_saved =
@@ -4389,5 +4394,79 @@ mod tests {
             }
             // paper_saved may be Some from keychain or None — both are valid.
         }
+    }
+
+    // ── W: paper ↔ live account toggle ───────────────────────────────────────
+
+    #[test]
+    fn w_opens_account_toggle_modal_targeting_live_from_paper() {
+        let mut app = make_test_app(); // test app runs on Paper
+        update(&mut app, key(KeyCode::Char('W')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmAccountToggle {
+                target: crate::config::AlpacaEnv::Live
+            })
+        ));
+        assert!(app.pending_account_switch.is_none());
+    }
+
+    #[test]
+    fn w_opens_account_toggle_modal_targeting_paper_from_live() {
+        let mut app = make_test_app();
+        app.config.env = crate::config::AlpacaEnv::Live;
+        update(&mut app, key(KeyCode::Char('W')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmAccountToggle {
+                target: crate::config::AlpacaEnv::Paper
+            })
+        ));
+    }
+
+    #[test]
+    fn account_toggle_confirm_with_y_queues_switch() {
+        let mut app = make_test_app();
+        update(&mut app, key(KeyCode::Char('W')));
+        update(&mut app, key(KeyCode::Char('y')));
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.pending_account_switch,
+            Some(crate::config::AlpacaEnv::Live)
+        );
+    }
+
+    #[test]
+    fn account_toggle_confirm_with_enter_queues_switch() {
+        let mut app = make_test_app();
+        update(&mut app, key(KeyCode::Char('W')));
+        update(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            app.pending_account_switch,
+            Some(crate::config::AlpacaEnv::Live)
+        );
+    }
+
+    #[test]
+    fn account_toggle_cancel_with_esc_or_n_queues_nothing() {
+        for cancel in [KeyCode::Esc, KeyCode::Char('n')] {
+            let mut app = make_test_app();
+            update(&mut app, key(KeyCode::Char('W')));
+            update(&mut app, key(cancel));
+            assert!(app.modal.is_none(), "{cancel:?} should close the modal");
+            assert!(app.pending_account_switch.is_none());
+        }
+    }
+
+    #[test]
+    fn account_toggle_ignores_unrelated_keys() {
+        let mut app = make_test_app();
+        update(&mut app, key(KeyCode::Char('W')));
+        update(&mut app, key(KeyCode::Char('x')));
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmAccountToggle { .. })
+        ));
+        assert!(app.pending_account_switch.is_none());
     }
 }

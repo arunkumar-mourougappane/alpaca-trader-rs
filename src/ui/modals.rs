@@ -13,6 +13,7 @@ use crate::app::{
     AlertField, App, ConfirmAction, FullOrderType, Modal, OrderEntryState, OrderField,
     PrefsSection, PrefsState, TrailType,
 };
+use crate::config::AlpacaEnv;
 use crate::ui::{charts, popup_area};
 
 pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
@@ -30,6 +31,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
         Modal::PositionDetail { .. } => popup_area(area, 60, 92),
         Modal::SetAlert { .. } => popup_area(area, 42, 30),
         Modal::Preferences(_) => popup_area(area, 75, 80),
+        Modal::ConfirmAccountToggle { .. } => popup_area(area, 46, 28),
     });
 
     match modal {
@@ -55,6 +57,9 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
             focused,
         } => render_set_alert(frame, area, symbol, above_input, below_input, focused, app),
         Modal::Preferences(state) => render_preferences(frame, area, state, app),
+        Modal::ConfirmAccountToggle { target } => {
+            render_confirm_account_toggle(frame, area, target, app)
+        }
     }
 }
 
@@ -99,6 +104,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
         ("", ""),
         ("GLOBAL", ""),
         ("T", "Cycle theme (Default → Dark → High-contrast)"),
+        ("W", "Switch paper ↔ live account"),
         ("P", "Open Preferences editor"),
         ("q / Ctrl-C", "Quit"),
         ("?", "This help screen"),
@@ -1247,6 +1253,60 @@ fn render_confirm_remove_watchlist(frame: &mut Frame, area: Rect, symbol: &str, 
         Span::styled("  [y / Enter] Yes", c.positive_style()),
         Span::raw("  "),
         Span::styled("[n / Esc] No", c.negative_style()),
+    ]);
+    frame.render_widget(Paragraph::new(buttons), chunks[2]);
+}
+
+fn render_confirm_account_toggle(frame: &mut Frame, area: Rect, target: &AlpacaEnv, app: &mut App) {
+    let popup = popup_area(area, 46, 28);
+    frame.render_widget(Clear, popup);
+
+    let c = app.current_theme.colors();
+
+    // Switching to the live account is the risky direction — draw it in red.
+    let border = match target {
+        AlpacaEnv::Live => c.negative_style(),
+        AlpacaEnv::Paper => c.accent_style(),
+    };
+    let block = Block::default()
+        .title(" Switch Account ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .border_style(border);
+
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    // Store button row for mouse hit-testing
+    app.hit_areas.modal_confirm_buttons = Some(chunks[2]);
+
+    let (name, warning) = match target {
+        AlpacaEnv::Paper => ("Paper Trading", "Simulated funds only."),
+        AlpacaEnv::Live => ("LIVE", "Orders will use REAL money."),
+    };
+    let body = vec![
+        Line::from(Span::styled(
+            format!("  Switch to {name} account?"),
+            c.bold_style(),
+        )),
+        Line::from(format!("  {warning}")),
+        Line::from("  All pending UI state will be reset."),
+    ];
+    frame.render_widget(Paragraph::new(body), chunks[0]);
+
+    let buttons = Line::from(vec![
+        Span::styled("  [y / Enter] Confirm", c.positive_style()),
+        Span::raw("  "),
+        Span::styled("[n / Esc] Cancel", c.negative_style()),
     ]);
     frame.render_widget(Paragraph::new(buttons), chunks[2]);
 }
@@ -4747,5 +4807,64 @@ mod tests {
             })
             .unwrap();
         // If we got here without panic, the Preferences dispatch path executed.
+    }
+
+    // ── render_confirm_account_toggle tests ──────────────────────────────────
+
+    fn render_account_toggle_to_string(target: AlpacaEnv) -> (String, App) {
+        let mut app = make_test_app();
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render(
+                    frame,
+                    area,
+                    &Modal::ConfirmAccountToggle { target },
+                    &mut app,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let output = (0..buffer.area().height as usize)
+            .map(|row| {
+                (0..buffer.area().width as usize)
+                    .map(|col| {
+                        buffer
+                            .cell(ratatui::layout::Position {
+                                x: col as u16,
+                                y: row as u16,
+                            })
+                            .map(|c| c.symbol().to_string())
+                            .unwrap_or_default()
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        (output, app)
+    }
+
+    #[test]
+    fn render_account_toggle_to_paper_shows_title_target_and_buttons() {
+        let (output, _) = render_account_toggle_to_string(AlpacaEnv::Paper);
+        assert!(output.contains("Switch Account"), "got: {output}");
+        assert!(output.contains("Paper Trading"), "got: {output}");
+        assert!(output.contains("All pending UI state will be reset"));
+        assert!(output.contains("Confirm") && output.contains("Cancel"));
+    }
+
+    #[test]
+    fn render_account_toggle_to_live_warns_about_real_money() {
+        let (output, _) = render_account_toggle_to_string(AlpacaEnv::Live);
+        assert!(output.contains("LIVE"), "got: {output}");
+        assert!(output.contains("REAL money"), "got: {output}");
+    }
+
+    #[test]
+    fn render_account_toggle_sets_confirm_buttons_hit_area() {
+        let (_, app) = render_account_toggle_to_string(AlpacaEnv::Live);
+        assert!(app.hit_areas.modal_confirm_buttons.is_some());
     }
 }

@@ -488,6 +488,22 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
             }),
         },
 
+        // Paper ↔ live account switch confirmation.
+        // `y` or `Enter` queues the switch; `n` or `Esc` cancels.
+        Modal::ConfirmAccountToggle { target } => match key.code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                app.push_transient_status(format!("Switching to {}…", target.label()));
+                app.pending_account_switch = Some(target);
+                app.modal = None;
+                return;
+            }
+            KeyCode::Char('n') => {
+                // 'n' cancels; Esc is handled at the top of the function
+                None
+            }
+            _ => Some(Modal::ConfirmAccountToggle { target }),
+        },
+
         Modal::AddSymbol {
             mut input,
             watchlist_id,

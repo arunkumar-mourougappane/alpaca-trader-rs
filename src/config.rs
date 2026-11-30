@@ -34,6 +34,12 @@ mod tests {
     }
 
     #[test]
+    fn alpaca_env_label_matches_variant() {
+        assert_eq!(AlpacaEnv::Paper.label(), "PAPER");
+        assert_eq!(AlpacaEnv::Live.label(), "LIVE");
+    }
+
+    #[test]
     fn env_label_live() {
         let cfg = AlpacaConfig {
             base_url: String::new(),
@@ -224,6 +230,16 @@ pub enum AlpacaEnv {
     Live,
 }
 
+impl AlpacaEnv {
+    /// Short uppercase label: `"PAPER"` or `"LIVE"`.
+    pub fn label(&self) -> &'static str {
+        match self {
+            AlpacaEnv::Paper => "PAPER",
+            AlpacaEnv::Live => "LIVE",
+        }
+    }
+}
+
 /// Runtime configuration loaded from environment variables.
 ///
 /// Construct via [`AlpacaConfig::from_env`]; the individual fields are
@@ -351,9 +367,6 @@ impl AlpacaConfig {
     ///
     /// Returns `"PAPER"` or `"LIVE"`. Useful for status-bar display.
     pub fn env_label(&self) -> &'static str {
-        match self.env {
-            AlpacaEnv::Paper => "PAPER",
-            AlpacaEnv::Live => "LIVE",
-        }
+        self.env.label()
     }
 }
