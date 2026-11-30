@@ -43,10 +43,22 @@ fn entry(user: &str) -> keyring::Result<keyring::Entry> {
 const DEFAULT_LIVE_ENDPOINT: &str = "https://api.alpaca.markets";
 const DEFAULT_PAPER_ENDPOINT: &str = "https://paper-api.alpaca.markets/v2";
 
-/// Resolve credentials for `env` using the tiered lookup strategy.
-///
-/// Must be called **before** `enable_raw_mode()`.
-pub fn resolve(env: AlpacaEnv) -> Result<ResolvedCredentials> {
+/// Outcome of the non-interactive credential lookup (env vars, then keychain).
+enum Stored {
+    /// Credentials were found.
+    Found(ResolvedCredentials),
+    /// Nothing stored. `keychain_usable` is `true` when the keychain backend is
+    /// healthy (so a prompted key pair can be offered for saving); `warning` is
+    /// set when the keychain backend was unavailable.
+    NotFound {
+        keychain_usable: bool,
+        warning: Option<String>,
+    },
+}
+
+/// Look up credentials from env vars and the OS keychain without prompting
+/// or writing to the terminal.
+fn lookup_stored(env: AlpacaEnv) -> Result<Stored> {
     let (prefix, kr_prefix, default_ep) = match env {
         AlpacaEnv::Live => ("LIVE_ALPACA", "live", DEFAULT_LIVE_ENDPOINT),
         AlpacaEnv::Paper => ("PAPER_ALPACA", "paper", DEFAULT_PAPER_ENDPOINT),
@@ -74,12 +86,12 @@ pub fn resolve(env: AlpacaEnv) -> Result<ResolvedCredentials> {
             env = env_label,
             "credentials loaded from ALPACA_API_KEY / ALPACA_API_SECRET"
         );
-        return Ok(ResolvedCredentials {
+        return Ok(Stored::Found(ResolvedCredentials {
             endpoint,
             key,
             secret,
             env,
-        });
+        }));
     }
 
     // ── Step 1b: per-environment env vars ({ENV}_ALPACA_KEY / _SECRET) ─────────
@@ -95,46 +107,111 @@ pub fn resolve(env: AlpacaEnv) -> Result<ResolvedCredentials> {
             env = env_label,
             "credentials loaded from environment variables"
         );
-        return Ok(ResolvedCredentials {
+        return Ok(Stored::Found(ResolvedCredentials {
             endpoint,
             key,
             secret,
             env,
-        });
+        }));
     }
 
     // ── Step 2: OS keychain ────────────────────────────────────────────────────
     // keychain_usable is true when the keychain backend is present and healthy.
     // On unsupported platforms the entire block is compiled away.
     let mut keychain_usable = false;
+    let mut warning = None;
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     match try_keychain_load(kr_prefix) {
         Ok(Some((key, secret))) => {
             tracing::debug!(env = env_label, "credentials loaded from OS keychain");
-            return Ok(ResolvedCredentials {
+            return Ok(Stored::Found(ResolvedCredentials {
                 endpoint,
                 key,
                 secret,
                 env,
-            });
+            }));
         }
         Ok(None) => {
-            // Not stored yet — fall through to interactive prompt.
+            // Not stored yet.
             keychain_usable = true;
         }
         Err(KeychainStatus::Unavailable(msg)) => {
-            eprintln!(
-                "Warning: OS keychain unavailable ({msg}) — \
-                 credentials will not be persisted."
-            );
+            warning = Some(msg);
             // keychain_usable remains false
         }
         Err(KeychainStatus::Hard(e)) => return Err(e),
     }
 
-    // Suppress unused-variable warning on platforms without keychain support.
-    let _ = keychain_usable;
+    // Suppress unused-variable warnings on platforms without keychain support.
+    let _ = (kr_prefix, endpoint);
+
+    Ok(Stored::NotFound {
+        keychain_usable,
+        warning,
+    })
+}
+
+/// Resolve credentials for `env` from env vars or the OS keychain only.
+///
+/// Never prompts and never writes to the terminal, so it is safe to call while
+/// the TUI is in raw mode (used by the runtime paper ↔ live account switch).
+///
+/// # Errors
+///
+/// Returns an error when no credentials are stored for `env`, or when the
+/// keychain reports a hard failure.
+pub fn resolve_noninteractive(env: AlpacaEnv) -> Result<ResolvedCredentials> {
+    match lookup_stored(env.clone())? {
+        Stored::Found(creds) => Ok(creds),
+        Stored::NotFound { .. } => {
+            let (label, prefix) = match env {
+                AlpacaEnv::Live => ("live", "LIVE_ALPACA"),
+                AlpacaEnv::Paper => ("paper", "PAPER_ALPACA"),
+            };
+            bail!(
+                "No {label} credentials found. Set {prefix}_KEY and {prefix}_SECRET, \
+                 or save them in the keychain (run once with the {label} account)."
+            )
+        }
+    }
+}
+
+/// Resolve credentials for `env` using the tiered lookup strategy.
+///
+/// Must be called **before** `enable_raw_mode()`.
+pub fn resolve(env: AlpacaEnv) -> Result<ResolvedCredentials> {
+    let (prefix, kr_prefix) = match env {
+        AlpacaEnv::Live => ("LIVE_ALPACA", "live"),
+        AlpacaEnv::Paper => ("PAPER_ALPACA", "paper"),
+    };
+    let env_label = match env {
+        AlpacaEnv::Live => "live",
+        AlpacaEnv::Paper => "paper",
+    };
+    let endpoint = std::env::var(format!("{prefix}_ENDPOINT")).unwrap_or_else(|_| {
+        match env {
+            AlpacaEnv::Live => DEFAULT_LIVE_ENDPOINT,
+            AlpacaEnv::Paper => DEFAULT_PAPER_ENDPOINT,
+        }
+        .to_string()
+    });
+
+    let keychain_usable = match lookup_stored(env.clone())? {
+        Stored::Found(creds) => return Ok(creds),
+        Stored::NotFound {
+            keychain_usable,
+            warning,
+        } => {
+            if let Some(msg) = warning {
+                eprintln!(
+                    "Warning: OS keychain unavailable ({msg}) — \
+                     credentials will not be persisted."
+                );
+            }
+            keychain_usable
+        }
+    };
 
     // ── Step 3: interactive TTY prompt ─────────────────────────────────────────
     if !io::stdin().is_terminal() {
@@ -643,5 +720,36 @@ mod tests {
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn save_to_keychain_is_unsupported_on_this_platform() {
         assert!(save_to_keychain(AlpacaEnv::Live, "k", "s").is_err());
+    }
+
+    // ── resolve_noninteractive ────────────────────────────────────────────────
+
+    #[test]
+    fn noninteractive_uses_per_env_vars() {
+        with_no_env_creds(|| {
+            temp_env::with_vars(
+                [
+                    ("PAPER_ALPACA_KEY", Some("paper-key")),
+                    ("PAPER_ALPACA_SECRET", Some("paper-secret")),
+                ],
+                || {
+                    let creds = resolve_noninteractive(AlpacaEnv::Paper).unwrap();
+                    assert_eq!(creds.key, "paper-key");
+                    assert_eq!(creds.secret, "paper-secret");
+                    assert!(matches!(creds.env, AlpacaEnv::Paper));
+                },
+            );
+        });
+    }
+
+    #[test]
+    fn noninteractive_errors_instead_of_prompting_when_nothing_stored() {
+        with_no_env_creds(|| {
+            let err = resolve_noninteractive(AlpacaEnv::Live).unwrap_err();
+            assert!(
+                err.to_string().contains("LIVE_ALPACA_KEY"),
+                "error should name the env var to set, got: {err}"
+            );
+        });
     }
 }

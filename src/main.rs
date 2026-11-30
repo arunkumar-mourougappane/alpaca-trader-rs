@@ -166,48 +166,13 @@ async fn main() -> anyhow::Result<()> {
     // Event channel
     let (tx, mut rx) = mpsc::channel::<Event>(256);
 
-    // Cancellation token shared by all background tasks
+    // Cancellation token shared by the input and tick tasks (whole app lifetime).
     let cancel = CancellationToken::new();
 
     // ── Background tasks ───────────────────────────────────────────────────────
 
     // Input task
     tokio::spawn(handlers::input::run(tx.clone(), cancel.clone()));
-
-    // REST polling task
-    tokio::spawn(handlers::rest::run(
-        tx.clone(),
-        cancel.clone(),
-        client.clone(),
-        refresh_notify.clone(),
-        prefs.clone(),
-    ));
-
-    // Command execution task (order submit, cancel, watchlist mutations)
-    tokio::spawn(handlers::commands::run(
-        command_rx,
-        tx.clone(),
-        client.clone(),
-        refresh_notify.clone(),
-        cancel.clone(),
-    ));
-
-    // Market data WebSocket stream
-    tokio::spawn(alpaca_trader_rs::stream::market::run(
-        tx.clone(),
-        cancel.clone(),
-        config.clone(),
-        symbol_rx,
-        prefs.clone(),
-    ));
-
-    // Account/trade updates WebSocket stream
-    tokio::spawn(alpaca_trader_rs::stream::account::run(
-        tx.clone(),
-        cancel.clone(),
-        config.clone(),
-        prefs.clone(),
-    ));
 
     // Tick task — drives clock refresh every 250 ms
     {
@@ -226,8 +191,18 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Initial data load before first render
-    tokio::spawn(handlers::rest::poll_once(tx.clone(), client.clone()));
+    // Account-bound tasks (REST polling, commands, both WebSocket streams).
+    // These are torn down and restarted whenever the user switches account.
+    let mut session_cancel = spawn_session(
+        &config,
+        &prefs,
+        client,
+        &tx,
+        &cancel,
+        &refresh_notify,
+        command_rx,
+        symbol_rx,
+    );
 
     tracing::info!("all tasks spawned, entering main loop");
 
@@ -261,6 +236,20 @@ async fn main() -> anyhow::Result<()> {
             terminal.draw(|f| ui::render(f, &mut app))?;
         }
 
+        // A confirmed paper ↔ live switch restarts every account-bound task.
+        if let Some(target) = app.pending_account_switch.take() {
+            switch_account(
+                &mut app,
+                target,
+                &prefs,
+                &tx,
+                &mut rx,
+                &cancel,
+                &mut session_cancel,
+                &refresh_notify,
+            );
+        }
+
         if app.should_quit {
             break;
         }
@@ -277,6 +266,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    session_cancel.cancel();
     cancel.cancel();
     disable_raw_mode()?;
     execute!(
@@ -287,4 +277,159 @@ async fn main() -> anyhow::Result<()> {
     terminal.show_cursor()?;
 
     Ok(())
+}
+
+/// Spawn every task bound to a single account and return the token that stops them.
+///
+/// The tasks send through a private channel whose forwarder stops as soon as the
+/// returned token is cancelled, so a request still in flight for the old account
+/// can never deliver its result into the new account's UI.
+#[allow(clippy::too_many_arguments)]
+fn spawn_session(
+    config: &AlpacaConfig,
+    prefs: &AppPrefs,
+    client: Arc<AlpacaClient>,
+    tx: &mpsc::Sender<Event>,
+    root_cancel: &CancellationToken,
+    refresh_notify: &Arc<Notify>,
+    command_rx: mpsc::Receiver<alpaca_trader_rs::commands::Command>,
+    symbol_rx: watch::Receiver<Vec<String>>,
+) -> CancellationToken {
+    let session = root_cancel.child_token();
+    let (stx, mut srx) = mpsc::channel::<Event>(256);
+
+    // Forwarder: session events → main loop, dropped once the session is cancelled.
+    {
+        let tx = tx.clone();
+        let session = session.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = session.cancelled() => break,
+                    ev = srx.recv() => match ev {
+                        Some(ev) if !session.is_cancelled() => {
+                            if tx.send(ev).await.is_err() { break; }
+                        }
+                        _ => break,
+                    },
+                }
+            }
+        });
+    }
+
+    // REST polling task
+    tokio::spawn(handlers::rest::run(
+        stx.clone(),
+        session.clone(),
+        client.clone(),
+        refresh_notify.clone(),
+        prefs.clone(),
+    ));
+
+    // Command execution task (order submit, cancel, watchlist mutations)
+    tokio::spawn(handlers::commands::run(
+        command_rx,
+        stx.clone(),
+        client.clone(),
+        refresh_notify.clone(),
+        session.clone(),
+    ));
+
+    // Market data WebSocket stream
+    tokio::spawn(alpaca_trader_rs::stream::market::run(
+        stx.clone(),
+        session.clone(),
+        config.clone(),
+        symbol_rx,
+        prefs.clone(),
+    ));
+
+    // Account/trade updates WebSocket stream
+    tokio::spawn(alpaca_trader_rs::stream::account::run(
+        stx.clone(),
+        session.clone(),
+        config.clone(),
+        prefs.clone(),
+    ));
+
+    // Initial data load before first render
+    tokio::spawn(handlers::rest::poll_once(stx, client));
+
+    session
+}
+
+/// Resolve stored credentials for `target` and build its config and client.
+///
+/// Never prompts — the TUI owns the terminal while this runs.
+fn build_account(
+    target: AlpacaEnv,
+    dry_run: bool,
+    prefs: &AppPrefs,
+) -> anyhow::Result<(AlpacaConfig, Arc<AlpacaClient>)> {
+    let creds = credentials::resolve_noninteractive(target)?;
+    let config = AlpacaConfig::from_credentials(creds)?.with_dry_run(dry_run);
+    let client = Arc::new(AlpacaClient::with_proxy(config.clone(), &prefs.proxy)?);
+    Ok((config, client))
+}
+
+/// Tear down the current account session and start one for `target`.
+///
+/// If the target's credentials cannot be loaded or the client cannot be built,
+/// the current session is left untouched and the error is shown in the status bar.
+#[allow(clippy::too_many_arguments)]
+fn switch_account(
+    app: &mut App,
+    target: AlpacaEnv,
+    prefs: &AppPrefs,
+    tx: &mpsc::Sender<Event>,
+    rx: &mut mpsc::Receiver<Event>,
+    root_cancel: &CancellationToken,
+    session_cancel: &mut CancellationToken,
+    refresh_notify: &Arc<Notify>,
+) {
+    let label = target.label();
+    let (config, client) = match build_account(target, app.config.dry_run, prefs) {
+        Ok(built) => built,
+        Err(e) => {
+            tracing::error!(error = %e, env = label, "account switch failed");
+            app.push_transient_status(format!("Cannot switch to {label}: {e}"));
+            return;
+        }
+    };
+
+    tracing::info!(env = label, "switching account");
+    session_cancel.cancel();
+
+    // Drop data events the old session already queued so they cannot land in the
+    // new account's state; keep input and housekeeping events.
+    let mut keep = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(
+            ev,
+            Event::Input(_) | Event::Mouse(_) | Event::Resize(..) | Event::Tick | Event::Quit
+        ) {
+            keep.push(ev);
+        }
+    }
+
+    let (command_tx, command_rx) = mpsc::channel::<alpaca_trader_rs::commands::Command>(8);
+    let (symbol_tx, symbol_rx) = watch::channel::<Vec<String>>(vec![]);
+    app.reset_for_account_switch(config.clone(), command_tx, symbol_tx);
+    app.push_status(app::StatusMessage::persistent("Loading…"));
+
+    *session_cancel = spawn_session(
+        &config,
+        prefs,
+        client,
+        tx,
+        root_cancel,
+        refresh_notify,
+        command_rx,
+        symbol_rx,
+    );
+
+    for ev in keep {
+        update(app, ev);
+    }
 }

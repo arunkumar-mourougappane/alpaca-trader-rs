@@ -141,7 +141,7 @@ use ratatui::widgets::TableState;
 use tokio::sync::{mpsc, watch, Notify};
 
 use crate::commands::Command;
-use crate::config::AlpacaConfig;
+use crate::config::{AlpacaConfig, AlpacaEnv};
 use crate::prefs::AppPrefs;
 use crate::types::{
     AccountInfo, MarketClock, Order, Position, PriceAlert, Quote, Snapshot, Watchlist,
@@ -689,6 +689,14 @@ pub enum Modal {
     /// Triggered by `P`; edits a draft copy of [`AppPrefs`] across six
     /// sections. `Ctrl-S` saves to `config.toml`; `Esc` discards.
     Preferences(PrefsState),
+    /// Confirmation dialog for switching between the paper and live accounts.
+    ///
+    /// Triggered by `W`. `y` / `Enter` confirms and queues the switch in
+    /// [`App::pending_account_switch`]; `n` / `Esc` dismisses without action.
+    ConfirmAccountToggle {
+        /// The environment that will become active if the user confirms.
+        target: AlpacaEnv,
+    },
 }
 
 /// Date range for the equity-history chart.
@@ -1003,6 +1011,9 @@ pub struct App {
     /// While `true`, printable key-presses are appended to `orders_symbol_filter`
     /// instead of being handled as navigation or action shortcuts.
     pub orders_filter_active: bool,
+    /// Account switch confirmed by the user and waiting for the main loop to
+    /// tear down the current session and start one for the target environment.
+    pub pending_account_switch: Option<AlpacaEnv>,
 }
 
 impl App {
@@ -1064,8 +1075,39 @@ impl App {
             orders_sort: SortState::default(),
             orders_symbol_filter: String::new(),
             orders_filter_active: false,
+            pending_account_switch: None,
             price_alerts,
         }
+    }
+
+    /// The environment an account toggle would switch to (the one not active).
+    pub fn toggle_target(&self) -> AlpacaEnv {
+        match self.config.env {
+            AlpacaEnv::Paper => AlpacaEnv::Live,
+            AlpacaEnv::Live => AlpacaEnv::Paper,
+        }
+    }
+
+    /// Discard all account-scoped state and rebind to a new account session.
+    ///
+    /// Everything fetched from the previous account (balances, positions,
+    /// orders, watchlist, quotes, charts, modals, stream indicators) is dropped.
+    /// The colour theme and price alerts are user preferences, not account
+    /// data, so they survive the switch.
+    pub fn reset_for_account_switch(
+        &mut self,
+        config: AlpacaConfig,
+        command_tx: mpsc::Sender<Command>,
+        symbol_tx: watch::Sender<Vec<String>>,
+    ) {
+        let theme = self.current_theme.clone();
+        let price_alerts = self.price_alerts.clone();
+        let prefs = self.prefs.clone();
+        let refresh_notify = self.refresh_notify.clone();
+        *self = App::new(config, prefs, refresh_notify, command_tx, symbol_tx);
+        self.current_theme = theme;
+        self.price_alerts = price_alerts;
+        self.needs_redraw = true;
     }
 
     pub fn filtered_orders(&self) -> Vec<&Order> {
@@ -2349,5 +2391,65 @@ mod tests {
         // Total equity = 1000.0 + 1500.0 + 1500.0 = 4000.0
         // Expected value in cents: 400000
         assert_eq!(app.equity_history.last(), Some(&400000));
+    }
+
+    // ── account switch ───────────────────────────────────────────────────────
+
+    #[test]
+    fn toggle_target_is_the_inactive_environment() {
+        let mut app = make_test_app();
+        app.config.env = AlpacaEnv::Paper;
+        assert_eq!(app.toggle_target(), AlpacaEnv::Live);
+        app.config.env = AlpacaEnv::Live;
+        assert_eq!(app.toggle_target(), AlpacaEnv::Paper);
+    }
+
+    #[test]
+    fn reset_for_account_switch_clears_account_data_and_rebinds_config() {
+        let mut app = make_test_app();
+        app.orders = vec![make_order("o1", "new")];
+        app.pending_requests = 3;
+        app.market_stream_ok = true;
+        app.active_tab = Tab::Orders;
+        app.modal = Some(Modal::Help);
+
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (symbol_tx, _symbol_rx) = watch::channel(vec![]);
+        let mut config = app.config.clone();
+        config.env = AlpacaEnv::Live;
+        config.key = "live-key".into();
+        app.reset_for_account_switch(config, command_tx, symbol_tx);
+
+        assert!(app.orders.is_empty());
+        assert_eq!(app.pending_requests, 0);
+        assert!(!app.market_stream_ok);
+        assert_eq!(app.active_tab, Tab::Account);
+        assert!(app.modal.is_none());
+        assert_eq!(app.config.env, AlpacaEnv::Live);
+        assert_eq!(app.config.key, "live-key");
+        assert!(app.needs_redraw);
+    }
+
+    #[test]
+    fn reset_for_account_switch_keeps_theme_and_price_alerts() {
+        let mut app = make_test_app();
+        app.current_theme = Theme::from_str("dark");
+        app.price_alerts.insert(
+            "AAPL".into(),
+            PriceAlert {
+                above: Some(200.0),
+                below: None,
+                above_triggered: false,
+                below_triggered: false,
+            },
+        );
+
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (symbol_tx, _symbol_rx) = watch::channel(vec![]);
+        let config = app.config.clone();
+        app.reset_for_account_switch(config, command_tx, symbol_tx);
+
+        assert_eq!(app.current_theme, Theme::from_str("dark"));
+        assert!(app.price_alerts.contains_key("AAPL"));
     }
 }

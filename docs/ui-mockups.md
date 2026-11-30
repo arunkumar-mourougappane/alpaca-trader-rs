@@ -265,6 +265,7 @@ Triggered by `?` from any context.
 ║  GLOBAL                                  ║
 ║  q / Ctrl-C   Quit                       ║
 ║  T            Cycle theme                ║
+║  W            Switch paper ↔ live        ║
 ║  P            Open Preferences           ║
 ║  ?            This help screen           ║
 ║  A            About this app (non-Watchlist)║
@@ -341,6 +342,7 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | `q` / `Ctrl-C` | Quit |
 | `r` | Force REST re-poll |
 | `T` | Cycle theme (default → dark → high-contrast) |
+| `W` | Switch between paper and live account (asks for confirmation; both credential sets must be stored) |
 | `P` | Open Preferences modal |
 | `?` | Toggle help overlay |
 | `A` (non-Watchlist) | Open About modal |
