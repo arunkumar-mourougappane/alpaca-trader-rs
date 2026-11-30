@@ -53,6 +53,8 @@ pub enum Command {
     },
     /// Fetch intraday (1-minute) bars for the given ticker to populate the sparkline.
     FetchIntradayBars(String),
+    /// Fetch recent news headlines for the given ticker (symbol detail modal).
+    FetchNews(String),
     /// Fetch portfolio equity history for the given Alpaca API parameters.
     FetchPortfolioHistory {
         /// Alpaca `period` query param (e.g., `"1D"`, `"1W"`, `"1M"`, `"YTD"`).

@@ -888,6 +888,29 @@ pub struct BarsResponse {
     pub bars: Vec<MinuteBar>,
 }
 
+/// One news article from `GET /v1beta1/news`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct NewsArticle {
+    /// Article headline.
+    pub headline: String,
+    /// Publisher name (e.g. `"Benzinga"`); empty when the API omits it.
+    #[serde(default)]
+    pub source: String,
+    /// Publication time as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// Link to the full article, when the API provides one.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Response wrapper for `GET /v1beta1/news`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewsResponse {
+    /// Articles, newest first.
+    #[serde(default)]
+    pub news: Vec<NewsArticle>,
+}
+
 /// One full OHLCV bar returned by the historical bars endpoint.
 #[derive(Debug, Clone, Deserialize)]
 pub struct HistoricalBar {

@@ -10,6 +10,30 @@ use crate::credentials::save_to_keychain;
 use crate::prefs::{AppPrefs, ChartMarker};
 use crate::types::PriceAlert;
 
+/// Move the news highlight down one headline for `symbol`, clamped to the list.
+fn scroll_news_down(app: &mut App, symbol: &str) {
+    let len = app.news_cache.get(symbol).map_or(0, Vec::len);
+    if len > 0 {
+        app.news_selected = (app.news_selected + 1).min(len - 1);
+    }
+}
+
+/// Copy the URL of the highlighted news headline for `symbol` to the clipboard.
+fn copy_selected_news_url(app: &mut App, symbol: &str) {
+    let article = app
+        .news_cache
+        .get(symbol)
+        .and_then(|articles| articles.get(app.news_selected));
+    match article.map(|a| a.url.clone()) {
+        None => app.push_transient_status("No news to copy"),
+        Some(None) => app.push_transient_status("This article has no link"),
+        Some(Some(url)) => match crate::clipboard::copy_to_clipboard(&url) {
+            Ok(()) => app.push_transient_status("Copied article link to clipboard"),
+            Err(e) => app.push_transient_status(e),
+        },
+    }
+}
+
 pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
     if key.code == KeyCode::Esc {
         // First Esc clears an active crosshair; second Esc closes the modal.
@@ -364,6 +388,18 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                 }
                 Some(Modal::SymbolDetail(symbol))
             }
+            KeyCode::Char('j') | KeyCode::Down => {
+                scroll_news_down(app, &symbol);
+                Some(Modal::SymbolDetail(symbol))
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                app.news_selected = app.news_selected.saturating_sub(1);
+                Some(Modal::SymbolDetail(symbol))
+            }
+            KeyCode::Enter => {
+                copy_selected_news_url(app, &symbol);
+                Some(Modal::SymbolDetail(symbol))
+            }
             KeyCode::Left => {
                 let len = app
                     .intraday_bars
@@ -557,6 +593,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                     let _ = app
                         .command_tx
                         .try_send(Command::FetchIntradayBars(query.clone()));
+                    app.request_news(&query);
                     Some(Modal::SymbolDetail(query))
                 }
             }
@@ -604,6 +641,18 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                     };
                     send_command(app, cmd, msg);
                 }
+                Some(Modal::PositionDetail { symbol })
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                scroll_news_down(app, &symbol);
+                Some(Modal::PositionDetail { symbol })
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                app.news_selected = app.news_selected.saturating_sub(1);
+                Some(Modal::PositionDetail { symbol })
+            }
+            KeyCode::Enter => {
+                copy_selected_news_url(app, &symbol);
                 Some(Modal::PositionDetail { symbol })
             }
             KeyCode::Left => {

@@ -616,3 +616,95 @@ fn with_dry_run_builder_can_unset_flag() {
     .with_dry_run(false);
     assert!(!config.dry_run, "with_dry_run(false) should clear dry_run");
 }
+
+// ── get_news ─────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn get_news_returns_articles_and_sends_symbol_and_limit() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta1/news"))
+        .and(query_param("symbols", "AAPL"))
+        .and(query_param("limit", "10"))
+        .and(header("APCA-API-KEY-ID", "PKTEST000"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "news": [
+                {
+                    "id": 1,
+                    "headline": "Apple beats Q2 earnings estimates",
+                    "source": "reuters",
+                    "created_at": "2026-05-12T13:30:00Z",
+                    "url": "https://example.com/a",
+                    "symbols": ["AAPL"]
+                },
+                {
+                    "id": 2,
+                    "headline": "iPhone supply chain update",
+                    "source": "bloomberg",
+                    "created_at": "2026-05-12T11:30:00Z",
+                    "url": "https://example.com/b",
+                    "symbols": ["AAPL"]
+                }
+            ],
+            "next_page_token": null
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = AlpacaClient::new(test_config(server.uri()));
+    let articles = client.get_news("AAPL", 10).await.unwrap();
+
+    assert_eq!(articles.len(), 2);
+    assert_eq!(articles[0].headline, "Apple beats Q2 earnings estimates");
+    assert_eq!(articles[0].source, "reuters");
+    assert_eq!(articles[0].created_at, "2026-05-12T13:30:00Z");
+    assert_eq!(articles[0].url.as_deref(), Some("https://example.com/a"));
+}
+
+#[tokio::test]
+async fn get_news_tolerates_missing_source_and_url() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta1/news"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "news": [
+                {"headline": "Bare article", "created_at": "2026-05-12T13:30:00Z", "url": null}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let client = AlpacaClient::new(test_config(server.uri()));
+    let articles = client.get_news("AAPL", 5).await.unwrap();
+
+    assert_eq!(articles.len(), 1);
+    assert_eq!(articles[0].source, "");
+    assert_eq!(articles[0].url, None);
+}
+
+#[tokio::test]
+async fn get_news_empty_returns_empty_vec() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta1/news"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"news": []})))
+        .mount(&server)
+        .await;
+
+    let client = AlpacaClient::new(test_config(server.uri()));
+    assert!(client.get_news("ZZZZ", 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn get_news_server_error_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1beta1/news"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+
+    let client = AlpacaClient::new(test_config(server.uri()));
+    assert!(client.get_news("AAPL", 10).await.is_err());
+}

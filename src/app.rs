@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -144,7 +144,7 @@ use crate::commands::Command;
 use crate::config::{AlpacaConfig, AlpacaEnv};
 use crate::prefs::AppPrefs;
 use crate::types::{
-    AccountInfo, MarketClock, Order, Position, PriceAlert, Quote, Snapshot, Watchlist,
+    AccountInfo, MarketClock, NewsArticle, Order, Position, PriceAlert, Quote, Snapshot, Watchlist,
 };
 use crate::ui::theme::Theme;
 
@@ -1014,6 +1014,14 @@ pub struct App {
     /// Account switch confirmed by the user and waiting for the main loop to
     /// tear down the current session and start one for the target environment.
     pub pending_account_switch: Option<AlpacaEnv>,
+    /// News headlines per symbol, fetched once when the symbol detail modal
+    /// first opens and kept for the rest of the session (cleared on account switch).
+    pub news_cache: HashMap<String, Vec<NewsArticle>>,
+    /// Symbols whose last news fetch failed. They are not cached, so reopening
+    /// the modal retries.
+    pub news_failed: HashSet<String>,
+    /// Index of the highlighted headline in the symbol detail news list.
+    pub news_selected: usize,
 }
 
 impl App {
@@ -1076,8 +1084,26 @@ impl App {
             orders_symbol_filter: String::new(),
             orders_filter_active: false,
             pending_account_switch: None,
+            news_cache: HashMap::new(),
+            news_failed: HashSet::new(),
+            news_selected: 0,
             price_alerts,
         }
+    }
+
+    /// Prepare the news list for `symbol` when its detail modal opens.
+    ///
+    /// Resets the highlighted headline and requests the articles unless they are
+    /// already cached for this session.
+    pub fn request_news(&mut self, symbol: &str) {
+        self.news_selected = 0;
+        if self.news_cache.contains_key(symbol) {
+            return;
+        }
+        self.news_failed.remove(symbol);
+        let _ = self
+            .command_tx
+            .try_send(Command::FetchNews(symbol.to_string()));
     }
 
     /// The environment an account toggle would switch to (the one not active).

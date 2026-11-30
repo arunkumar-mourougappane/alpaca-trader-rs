@@ -1101,8 +1101,9 @@ fn render_detail_modal(frame: &mut Frame, area: Rect, symbol: &str, app: &App) {
     // [10] exchange + class
     // [11] tradable + shortable
     // [12] fractional + etb
-    // [13] filler
-    // [14] footer
+    // [13] news label row
+    // [14] news list (takes the leftover height; hidden when there is none)
+    // [15] footer
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1116,6 +1117,7 @@ fn render_detail_modal(frame: &mut Frame, area: Rect, symbol: &str, app: &App) {
             Constraint::Length(1),
             Constraint::Length(pos_height),
             Constraint::Length(pos_gap),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -1135,10 +1137,118 @@ fn render_detail_modal(frame: &mut Frame, area: Rect, symbol: &str, app: &App) {
 
     render_asset_flags_section(frame, chunks[10], chunks[11], chunks[12], asset, app);
 
+    render_news_section(frame, chunks[13], chunks[14], symbol, app);
+
     frame.render_widget(
         Paragraph::new(detail_modal_footer(in_watchlist, &c)),
-        chunks[14],
+        chunks[15],
     );
+}
+
+/// Human-friendly age of an article, e.g. `"2h ago"`.
+///
+/// Returns an empty string when `created_at` is not a valid RFC 3339 timestamp.
+fn news_age_label(created_at: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let Ok(published) = chrono::DateTime::parse_from_rfc3339(created_at) else {
+        return String::new();
+    };
+    let secs = (now - published.with_timezone(&chrono::Utc)).num_seconds();
+    match secs {
+        s if s < 60 => "just now".to_string(),
+        s if s < 3_600 => format!("{}m ago", s / 60),
+        s if s < 86_400 => format!("{}h ago", s / 3_600),
+        s => format!("{}d ago", s / 86_400),
+    }
+}
+
+/// Truncate `text` to at most `max` characters, ending with `…` when cut.
+fn truncate_with_ellipsis(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+/// News headlines for the symbol detail modal: a label row followed by a
+/// scrollable list with the highlighted headline marked `▸`.
+fn render_news_section(
+    frame: &mut Frame,
+    label_area: Rect,
+    list_area: Rect,
+    symbol: &str,
+    app: &App,
+) {
+    let c = app.current_theme.colors();
+    let articles = app.news_cache.get(symbol);
+
+    let label = if articles.is_some_and(|a| !a.is_empty()) {
+        "  ── News ──  j/k:Scroll  Enter:Copy link"
+    } else {
+        "  ── News ──"
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(label, c.dim_style()))),
+        label_area,
+    );
+
+    let message = match articles {
+        None if app.news_failed.contains(symbol) => Some("  News unavailable"),
+        None => Some("  Fetching headlines…"),
+        Some(a) if a.is_empty() => Some("  No recent news"),
+        Some(_) => None,
+    };
+    if let Some(text) = message {
+        frame.render_widget(Paragraph::new(text).style(c.dim_style()), list_area);
+        return;
+    }
+    let Some(articles) = articles else { return };
+
+    let height = list_area.height as usize;
+    if height == 0 {
+        return;
+    }
+    let selected = app.news_selected.min(articles.len() - 1);
+    // Scroll just far enough to keep the highlighted headline in view.
+    let start = (selected + 1).saturating_sub(height);
+    let now = chrono::Utc::now();
+    let width = list_area.width as usize;
+
+    let lines: Vec<Line> = articles
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(height)
+        .map(|(i, article)| {
+            let meta: Vec<String> = [
+                article.source.clone(),
+                news_age_label(&article.created_at, now),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+            let suffix = if meta.is_empty() {
+                String::new()
+            } else {
+                format!("  ({})", meta.join(", "))
+            };
+            // 2 leading spaces + 2-char marker.
+            let room = width.saturating_sub(4 + suffix.chars().count());
+            let headline = truncate_with_ellipsis(&article.headline, room.max(1));
+            let (marker, style) = if i == selected {
+                ("▸ ", c.bold_style())
+            } else {
+                ("  ", Style::default())
+            };
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled(marker, c.accent_style()),
+                Span::styled(headline, style),
+                Span::styled(suffix, c.dim_style()),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), list_area);
 }
 
 fn render_symbol_detail(frame: &mut Frame, area: Rect, symbol: &str, app: &App) {
@@ -4866,5 +4976,143 @@ mod tests {
     fn render_account_toggle_sets_confirm_buttons_hit_area() {
         let (_, app) = render_account_toggle_to_string(AlpacaEnv::Live);
         assert!(app.hit_areas.modal_confirm_buttons.is_some());
+    }
+
+    // ── symbol detail: news section ──────────────────────────────────────────
+
+    fn news_article(headline: &str, source: &str, created_at: &str) -> crate::types::NewsArticle {
+        crate::types::NewsArticle {
+            headline: headline.into(),
+            source: source.into(),
+            created_at: created_at.into(),
+            url: Some("https://example.com/a".into()),
+        }
+    }
+
+    fn at(s: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn news_age_label_buckets() {
+        let now = at("2026-05-12T12:00:00Z");
+        assert_eq!(news_age_label("2026-05-12T11:59:30Z", now), "just now");
+        assert_eq!(news_age_label("2026-05-12T11:15:00Z", now), "45m ago");
+        assert_eq!(news_age_label("2026-05-12T10:00:00Z", now), "2h ago");
+        assert_eq!(news_age_label("2026-05-09T12:00:00Z", now), "3d ago");
+    }
+
+    #[test]
+    fn news_age_label_future_timestamp_is_just_now() {
+        let now = at("2026-05-12T12:00:00Z");
+        assert_eq!(news_age_label("2026-05-12T12:05:00Z", now), "just now");
+    }
+
+    #[test]
+    fn news_age_label_invalid_timestamp_is_empty() {
+        assert_eq!(news_age_label("not a date", at("2026-05-12T12:00:00Z")), "");
+    }
+
+    #[test]
+    fn truncate_with_ellipsis_cuts_only_when_needed() {
+        assert_eq!(truncate_with_ellipsis("short", 10), "short");
+        assert_eq!(truncate_with_ellipsis("exactly10!", 10), "exactly10!");
+        assert_eq!(
+            truncate_with_ellipsis("this is far too long", 8),
+            "this is…"
+        );
+    }
+
+    #[test]
+    fn render_symbol_detail_news_shows_fetching_before_data_arrives() {
+        let mut app = make_test_app();
+        let output = render_symbol_detail_to_string(&mut app, "AAPL");
+        assert!(output.contains("News"), "got: {output}");
+        assert!(output.contains("Fetching headlines"), "got: {output}");
+    }
+
+    #[test]
+    fn render_symbol_detail_news_shows_unavailable_after_failure() {
+        let mut app = make_test_app();
+        app.news_failed.insert("AAPL".into());
+        let output = render_symbol_detail_to_string(&mut app, "AAPL");
+        assert!(output.contains("News unavailable"), "got: {output}");
+    }
+
+    #[test]
+    fn render_symbol_detail_news_shows_empty_state() {
+        let mut app = make_test_app();
+        app.news_cache.insert("AAPL".into(), vec![]);
+        let output = render_symbol_detail_to_string(&mut app, "AAPL");
+        assert!(output.contains("No recent news"), "got: {output}");
+    }
+
+    #[test]
+    fn render_symbol_detail_news_lists_headlines_with_source_and_marks_selection() {
+        let mut app = make_test_app();
+        let recent = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+        app.news_cache.insert(
+            "AAPL".into(),
+            vec![
+                news_article("Apple beats estimates", "Reuters", &recent),
+                news_article("iPhone supply update", "Bloomberg", &recent),
+            ],
+        );
+        app.news_selected = 1;
+        let output = render_symbol_detail_to_string(&mut app, "AAPL");
+
+        assert!(output.contains("Apple beats estimates"), "got: {output}");
+        assert!(output.contains("Reuters"), "got: {output}");
+        assert!(output.contains("2h ago"), "got: {output}");
+        assert!(output.contains("j/k:Scroll"), "got: {output}");
+        let selected_line = output
+            .lines()
+            .find(|l| l.contains("iPhone supply update"))
+            .expect("selected headline rendered");
+        assert!(selected_line.contains('▸'), "got: {selected_line}");
+        let other_line = output
+            .lines()
+            .find(|l| l.contains("Apple beats estimates"))
+            .expect("other headline rendered");
+        assert!(!other_line.contains('▸'), "got: {other_line}");
+    }
+
+    #[test]
+    fn render_symbol_detail_news_scrolls_to_keep_selection_visible() {
+        let mut app = make_test_app();
+        let articles: Vec<_> = (0..30)
+            .map(|i| {
+                news_article(
+                    &format!("Headline number {i:02}"),
+                    "src",
+                    "2026-05-12T12:00:00Z",
+                )
+            })
+            .collect();
+        app.news_cache.insert("AAPL".into(), articles);
+        app.news_selected = 29;
+        let output = render_symbol_detail_to_string(&mut app, "AAPL");
+        assert!(output.contains("Headline number 29"), "got: {output}");
+        assert!(
+            !output.contains("Headline number 00"),
+            "top of the list should have scrolled out"
+        );
+    }
+
+    #[test]
+    fn render_symbol_detail_news_truncates_long_headlines_to_fit() {
+        let mut app = make_test_app();
+        app.news_cache.insert(
+            "AAPL".into(),
+            vec![news_article(
+                &"word ".repeat(80),
+                "Reuters",
+                "2026-05-12T12:00:00Z",
+            )],
+        );
+        let output = render_symbol_detail_to_string(&mut app, "AAPL");
+        assert!(output.contains('…'), "got: {output}");
     }
 }

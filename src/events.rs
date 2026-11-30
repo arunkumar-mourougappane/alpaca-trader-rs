@@ -1,7 +1,9 @@
 //! Application event types that flow through the central event channel.
 use std::collections::HashMap;
 
-use crate::types::{AccountInfo, MarketClock, Order, Position, Quote, Snapshot, Watchlist};
+use crate::types::{
+    AccountInfo, MarketClock, NewsArticle, Order, Position, Quote, Snapshot, Watchlist,
+};
 use crossterm::event::{KeyEvent, MouseEvent};
 
 /// Identifies which WebSocket stream a connection-status event concerns.
@@ -75,6 +77,18 @@ pub enum Event {
         /// Close prices in integer cents, oldest first.
         bars: Vec<u64>,
     },
+    /// Recent news articles for a single symbol, newest first.
+    NewsReceived {
+        /// Ticker symbol these articles belong to.
+        symbol: String,
+        /// Articles returned by the news endpoint (may be empty).
+        articles: Vec<NewsArticle>,
+    },
+    /// The news fetch for a symbol failed.
+    ///
+    /// Distinct from an empty [`Event::NewsReceived`] so a transient error is
+    /// not cached for the session and reopening the modal retries.
+    NewsFailed(String),
     /// Watchlists are not available in paper trading mode.
     ///
     /// Emitted once when the REST handler detects `client.is_paper()` so the

@@ -8,8 +8,8 @@ use crate::config::{AlpacaConfig, AlpacaEnv};
 use crate::prefs::ProxySection;
 use crate::types::{
     AccountInfo, Asset, BarsResponse, HistoricalBar, HistoricalBarsResponse, MarketClock,
-    MinuteBar, Order, OrderRequest, PortfolioHistory, Position, Snapshot, Watchlist,
-    WatchlistSummary,
+    MinuteBar, NewsArticle, NewsResponse, Order, OrderRequest, PortfolioHistory, Position,
+    Snapshot, Watchlist, WatchlistSummary,
 };
 
 /// Async HTTP client for the Alpaca Markets REST API.
@@ -383,6 +383,36 @@ impl AlpacaClient {
             .json::<HashMap<String, Snapshot>>()
             .await
             .context("GET /stocks/snapshots parse failed")
+    }
+
+    /// URL of the news endpoint, which lives under `/v1beta1` rather than `/v2`.
+    ///
+    /// Mirrors [`Self::data_url`]: production uses `data.alpaca.markets`, local
+    /// test servers fall back to the configured base URL.
+    fn news_url(&self) -> String {
+        if self.config.base_url.contains("alpaca.markets") {
+            "https://data.alpaca.markets/v1beta1/news".to_string()
+        } else {
+            format!("{}/v1beta1/news", self.config.base_url)
+        }
+    }
+
+    /// Fetch the most recent news articles for `symbol`
+    /// (`GET /v1beta1/news?symbols=...&limit=...`), newest first.
+    pub async fn get_news(&self, symbol: &str, limit: u32) -> Result<Vec<NewsArticle>> {
+        let limit = limit.to_string();
+        Ok(self
+            .http
+            .get(self.news_url())
+            .query(&[("symbols", symbol), ("limit", limit.as_str())])
+            .headers(self.auth_headers()?)
+            .send()
+            .await
+            .context("GET /v1beta1/news request failed")?
+            .json::<NewsResponse>()
+            .await
+            .context("GET /v1beta1/news parse failed")?
+            .news)
     }
 
     /// Fetch intraday 1-minute bars for a single symbol from the data API.
@@ -1441,5 +1471,27 @@ mod tests {
         let (name, result) = call_every_endpoint(&client).await.remove(0);
         let err = result.expect_err(name);
         assert!(err.to_string().contains("API secret"), "{err:#}");
+    }
+
+    #[test]
+    fn news_url_uses_v1beta1_on_data_host_for_production() {
+        let config = AlpacaConfig {
+            base_url: "https://paper-api.alpaca.markets".into(),
+            key: "k".into(),
+            secret: "s".into(),
+            env: AlpacaEnv::Paper,
+            dry_run: false,
+        };
+        let client = AlpacaClient::new(config);
+        assert_eq!(
+            client.news_url(),
+            "https://data.alpaca.markets/v1beta1/news"
+        );
+    }
+
+    #[test]
+    fn news_url_uses_base_url_for_non_production() {
+        let client = AlpacaClient::new(paper_config("http://localhost:9999".into()));
+        assert_eq!(client.news_url(), "http://localhost:9999/v1beta1/news");
     }
 }
