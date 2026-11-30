@@ -7,6 +7,56 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
+## [0.9.0] — 2026-11-29
+
+Feature release. You can now switch between the paper and live accounts without restarting, read news in the detail modal, bulk-import and export watchlist symbols, choose the log file/level/format, generate shell completions, and run behind an HTTP or SOCKS5 proxy. It also fixes the account panel not populating against the LIVE API and ships a security refresh of the dependency tree.
+
+**Library users:** a few public items changed — see *Changed (library API)* below.
+
+### Added
+
+- **Runtime paper ↔ live account switch** (#225, closes #89) — `W` opens a confirmation modal; on confirm the REST, command and WebSocket tasks restart for the other environment and all account data is reset (theme, price alerts and `--dry-run` carry over). Credentials come from the same env-var / keychain lookup as startup but are never prompted for, so the other account's credentials must already be stored; if they can't be loaded the current session keeps running and the error is shown in the status bar. Results still in flight from the old account are dropped.
+- **News headlines in the symbol and position detail modals** (#226, closes #98) — up to 10 recent headlines from `GET /v1beta1/news`, shown as `▸ headline  (source, age)`. `j`/`k` scroll and `Enter` copies the article link. Fetched when the modal opens and cached per symbol for the session; a failed fetch is not cached, so reopening retries.
+- **Watchlist bulk import and export** (#227, closes #100) — `I` opens an import dialog that takes comma-, space- or newline-separated symbols with a live new / duplicate / invalid tally; `Enter` adds them all in a single `PUT /watchlists/{id}`. `E` copies the watchlist as a comma-separated list to the clipboard (shown in the status bar if the clipboard is unavailable). Bracketed paste is now enabled so a pasted newline separates symbols instead of submitting.
+- **`--log-file`, `--log-level` and `--log-format`** (#228, closes #103) with matching `log_file`, `log_level` and `log_format` keys under `[app]`. A custom log file is rotated daily (`<name>.YYYY-MM-DD`) keeping the last 5; `json` writes one object per line. Command-line values override the config file, and an explicit level overrides `RUST_LOG`. Without them logging behaves exactly as before.
+- **`alpaca-trader completions <SHELL>`** (#229, closes #104) — prints a completion script for bash, zsh, fish, powershell or elvish. It needs no credentials or config. Installation steps are in the README.
+- **HTTP / SOCKS5 proxy support** (#214, #215, closes #90) — the proxy saved in preferences (or `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`) is now applied to REST requests and tunnelled for both WebSocket streams via HTTP CONNECT or SOCKS5 (`socks5h://` for proxy-side DNS). An invalid proxy URL fails loudly rather than silently connecting directly. `https://` proxies are rejected for WebSockets.
+- **Market status glyph and open/close countdown in the header** (#213, closes #99) — e.g. `● OPEN  closes in 2h 14m`, with a hollow `○` when closed.
+
+### Fixed
+
+- **Account panel never populated against LIVE** (#211) — `GET /v2/account` no longer returns `daytrade_count` or `pattern_day_trader`, which were required, so every poll failed with `missing field`. Both are now optional and render as `N/A` when absent.
+- **`GET /account` HTTP errors lost their status code** (#211) — a 401/403 was reported as "parse failed". It now reports the status. REST poll failures are also written to the log file with their full error chain.
+- **Proxy fields in Preferences rejected URLs** (#211) — the text-edit handler dropped letters, `:` and `/` outside the Credentials section. The Proxy section is now free text; numeric fields keep their digit filter.
+- **Unit tests no longer touch the real OS keychain** (#216) — they previously read, overwrote and deleted the credentials the app stores, and on macOS could hang on a keychain prompt. Production behaviour is unchanged.
+
+### Changed
+
+- **Saved proxy settings now take effect** (#214, #215) — the proxy stored in preferences was previously ignored by REST and WebSockets; only the `HTTP_PROXY`/`HTTPS_PROXY` environment variables had any effect on REST. If you have a proxy saved, it will now be used.
+- **Dependency refresh** (`Cargo.lock`) — direct dependencies bumped: `anyhow` 1.0.104 → 1.0.105 (#223), `arboard` 3.6.1 → 3.7.0 (#207), `clap` 4.6.7 → 4.6.10 (#221, #222), `hyper-util` 0.1.20 → 0.1.21 (#217), `rpassword` 7.5.4 → 7.5.5 (#219), `serde_json` 1.0.151 → 1.0.154 (#209), `tokio` 1.53.1 → 1.54.1 (#207, #210), `tokio-test` 0.4.5 → 0.4.6 (#203), `tokio-util` 0.7.19 → 0.7.20 (#205), `toml` 1.1.6 → 1.2.1 (#204, #220). The locked package count goes from 450 to 452.
+- **New dependencies and features** (`Cargo.toml`) — `clap_complete` 4 (completions); `hyper-util` 0.1 with only the `client-proxy` feature (proxy matching); `reqwest` gains the `socks` feature (without it a SOCKS5 proxy builds but every request fails); `tracing-subscriber` gains `json`. The redundant `package.homepage` is removed, since it duplicated `package.repository`.
+- **Changed (library API)** — these public items changed and may break code that depends on the `alpaca-trader-rs` crate:
+  - `types::AccountInfo::daytrade_count` is now `Option<u32>` and `pattern_day_trader` is `Option<bool>`.
+  - `logging::init()` is now `logging::init(&LogSettings)`; pass `&LogSettings::default()` for the old behaviour.
+  - `events::Event` gained `Paste`, `NewsReceived` and `NewsFailed`, and `commands::Command` gained `FetchNews` and `ImportWatchlist`, so exhaustive `match`es need new arms.
+  - `prefs::AppSection` gained `log_file`, `log_level` and `log_format`, so struct-literal construction needs them (or `..Default::default()`).
+  - Additions: `AlpacaClient::with_proxy` and `get_news`, `AlpacaEnv::label`, `AppPrefs::load_quiet`, `types::{NewsArticle, NewsResponse}`, and the `proxy` and `completions` modules.
+
+### Security
+
+- **TLS and QUIC advisories cleared** (#207) — `cargo audit` reported 9 vulnerabilities in transitive dependencies reached through `reqwest`: `quinn-proto` 0.11.17 → 0.11.19 ([RUSTSEC-2026-0338](https://rustsec.org/advisories/RUSTSEC-2026-0338), -0340, -0343: remotely triggerable panics), `rustls` 0.23.45 → 0.23.46 (-0346, -0347, -0348, -0349: TLS secrets exposed via `Debug`, data sent after ECH rejection, unbounded Brotli certificate decompression, key-exchange downgrade via an unauthenticated ServerHello), `rustls-webpki` 0.103.15 → 0.103.16 (-0382: accepts distrusted intermediates) and `webpki-root-certs` 1.0.9 → 1.0.11 (-0383).
+- **More advisories cleared** (#219) — `quinn-udp` 0.5.15 → 0.5.16 ([RUSTSEC-2026-0538](https://rustsec.org/advisories/RUSTSEC-2026-0538): receive loop can spin after a truncated datagram), `rustix` 1.1.4 → 1.1.6 (-0486: unsound xattr functions) and `url` 2.5.8 → 2.5.9 (-0592: stack overflow in `Url::origin()` on nested `blob:` URLs).
+- **Yanked `clipboard-win` replaced** (#207) — 5.4.1 → 5.4.3, a Windows-only dependency of `arboard`.
+- `cargo audit` now reports no vulnerabilities; the one remaining warning is the allowed "`chrono` is unmaintained" notice (RUSTSEC-2026-0543).
+
+### Internal
+
+- Line coverage raised to 97% (#212) and the proxy, client and header paths covered with real-traffic tests (#214, #215). The test count goes from 1254 to 1435.
+
+[0.9.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v0.8.2...v0.9.0
+
+---
+
 ## [0.8.2] — 2026-09-24
 
 Maintenance release. There are **no source changes** since v0.8.1 — `src/` and `tests/` are byte-identical. This release ships a refreshed dependency tree that includes a security fix for a transitive `rustls` advisory, and consolidates the project's two license files into a single `LICENSE`.
