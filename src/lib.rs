@@ -8,6 +8,7 @@
 pub mod client;
 pub mod clipboard;
 pub mod commands;
+pub mod completions;
 pub mod config;
 pub mod events;
 pub mod logging;

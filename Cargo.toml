@@ -50,6 +50,7 @@ tokio-util        = { version = "0.7",  features = ["rt"] }
 ratatui    = "0.30"
 crossterm  = { version = "0.29", features = ["event-stream"] }
 clap       = { version = "4", features = ["derive"] }
+clap_complete = "4"
 rpassword  = "7"
 arboard    = "3"
 
