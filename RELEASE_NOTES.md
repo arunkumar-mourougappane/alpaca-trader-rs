@@ -63,7 +63,7 @@ Command-line flags override the config file. With none of them set, logging beha
 
 ### Shell completions — #229
 
-`alpaca-trader completions <SHELL>` prints a completion script to stdout. It completes flags, their values (`--log-level`, `--log-format`, `--reset paper|live`) and `--log-file` paths, and it works with no credentials or config. Installation commands for each shell are in the [README](README.md#shell-completions).
+`alpaca-trader completions <SHELL>` prints a completion script to stdout. It completes flags, their values (`--log-level`, `--log-format`, `--reset paper|live`) and `--log-file` paths, and it works with no credentials or config. Installation commands for each shell are in the [docs/cli.md](docs/cli.md#shell-completions).
 
 ### Proxy support for REST and WebSockets — #214, #215
 
