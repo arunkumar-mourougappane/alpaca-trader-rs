@@ -16,6 +16,7 @@ use alpaca_trader_rs::{
     client::AlpacaClient,
     config::{AlpacaConfig, AlpacaEnv},
     events::Event,
+    logging::{LogFormat, LogLevel, LogSettings},
     prefs::AppPrefs,
 };
 
@@ -44,6 +45,22 @@ struct Args {
     /// Example: `alpaca-trader --reset paper` or `alpaca-trader --reset live`
     #[arg(long, value_name = "ENV", value_parser = ["paper", "live"])]
     reset: Option<String>,
+
+    /// Write logs to this file instead of the default log directory.
+    ///
+    /// Rotated daily (`<name>.YYYY-MM-DD`), keeping the last 5 files.
+    /// Overrides `log_file` in the config file.
+    #[arg(long, value_name = "PATH")]
+    log_file: Option<std::path::PathBuf>,
+
+    /// Log verbosity. Overrides `log_level` in the config file and `RUST_LOG`.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    log_level: Option<LogLevel>,
+
+    /// Log line format: human-readable text or one JSON object per line.
+    /// Overrides `log_format` in the config file.
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    log_format: Option<LogFormat>,
 }
 
 // Bridge library modules into the binary crate so sub-modules can use `crate::config` etc.
@@ -98,12 +115,23 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // ── Logging — must come before enable_raw_mode() ───────────────────────────
-    let _log_guard = alpaca_trader_rs::logging::init().unwrap_or_else(|e| {
-        eprintln!("Warning: failed to initialise logging: {e}");
+    // The config is read quietly first: the real load below logs warnings, so the
+    // subscriber has to exist before it, yet the log file may be set in the config.
+    let (log_settings, log_warnings) = LogSettings::resolve(
+        args.log_file.clone(),
+        args.log_level,
+        args.log_format,
+        &AppPrefs::load_quiet().app,
+    );
+    let _log_guard = alpaca_trader_rs::logging::init(&log_settings).unwrap_or_else(|e| {
+        eprintln!("Warning: failed to initialise logging: {e:#}");
         // Return a no-op guard by creating a throwaway channel
         let (_, nb) = tracing_appender::non_blocking(std::io::sink());
         nb
     });
+    for warning in log_warnings {
+        tracing::warn!("{warning}");
+    }
 
     // ── Load user preferences ──────────────────────────────────────────────────
     let prefs = AppPrefs::load();

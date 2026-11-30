@@ -287,7 +287,9 @@ let file_layer: Box<dyn Layer<_> + Send + Sync> =
 
 ## Runtime Level Control
 
-No code changes needed — `RUST_LOG` is read at startup by `EnvFilter::try_from_default_env()`:
+> **Update (#103):** `--log-file`, `--log-level` and `--log-format` (and the matching `log_file`, `log_level`, `log_format` keys under `[app]`) now exist. A custom `--log-file` is rotated daily and keeps the last 5 files. An explicit level takes priority over `RUST_LOG`. `tracing-appender` has no size-based rotation, so "10 MB per file" is not available. See the README's *Logging* section.
+
+With no explicit level, `RUST_LOG` is read at startup by `EnvFilter::try_from_default_env()`:
 
 ```bash
 # Default (set in init_logging)

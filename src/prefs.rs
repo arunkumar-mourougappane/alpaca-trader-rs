@@ -66,6 +66,11 @@ impl ChartMarker {
 
 // ── Sub-sections ──────────────────────────────────────────────────────────────
 
+/// Render `value` as an escaped, quoted TOML string (paths may hold backslashes).
+fn toml_string(value: &str) -> String {
+    toml::Value::String(value.to_string()).to_string()
+}
+
 /// Application-wide settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -75,6 +80,19 @@ pub struct AppSection {
     pub default_env: String,
     /// How often the REST polling task refreshes data (milliseconds).
     pub refresh_interval_ms: u64,
+    /// Write logs to this file instead of the platform default location.
+    ///
+    /// Rotated daily (`<name>.YYYY-MM-DD`), keeping the last 5 files. A leading
+    /// `~` is expanded to the home directory. Overridden by `--log-file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<std::path::PathBuf>,
+    /// Log verbosity: `"error"` | `"warn"` | `"info"` | `"debug"`. When unset,
+    /// `RUST_LOG` or the built-in default applies. Overridden by `--log-level`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_level: Option<String>,
+    /// Log line format: `"text"` (default) | `"json"`. Overridden by `--log-format`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_format: Option<String>,
 }
 
 impl Default for AppSection {
@@ -82,6 +100,9 @@ impl Default for AppSection {
         Self {
             default_env: "live".into(),
             refresh_interval_ms: 5000,
+            log_file: None,
+            log_level: None,
+            log_format: None,
         }
     }
 }
@@ -255,6 +276,25 @@ impl AppPrefs {
         Self::load_from(&path)
     }
 
+    /// Read the config without side effects: never creates the file and stays
+    /// silent on a missing, unreadable or malformed one (defaults are returned).
+    ///
+    /// Logging has to be configured *before* the real [`AppPrefs::load`] so that
+    /// its warnings are captured, so the logging settings are read with this.
+    pub fn load_quiet() -> Self {
+        Self::default_path()
+            .map(|p| Self::load_quiet_from(&p))
+            .unwrap_or_default()
+    }
+
+    /// [`AppPrefs::load_quiet`] for an explicit path.
+    pub fn load_quiet_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
     /// Load from an explicit path — used internally and in tests.
     pub fn load_from(path: &std::path::Path) -> Self {
         if !path.exists() {
@@ -318,6 +358,25 @@ impl AppPrefs {
             .map(|v| format!("no_proxy = \"{v}\""))
             .unwrap_or_else(|| "# no_proxy = \"localhost,127.0.0.1\"".into());
 
+        let log_file = self
+            .app
+            .log_file
+            .as_deref()
+            .map(|v| format!("log_file = {}", toml_string(&v.to_string_lossy())))
+            .unwrap_or_else(|| "# log_file = \"~/.local/share/alpaca-trader/app.log\"".into());
+        let log_level = self
+            .app
+            .log_level
+            .as_deref()
+            .map(|v| format!("log_level = {}", toml_string(v)))
+            .unwrap_or_else(|| "# log_level = \"info\"".into());
+        let log_format = self
+            .app
+            .log_format
+            .as_deref()
+            .map(|v| format!("log_format = {}", toml_string(v)))
+            .unwrap_or_else(|| "# log_format = \"json\"".into());
+
         let mut toml_str = format!(
             r#"# alpaca-trader configuration
 # Generated automatically on first launch. Edit and restart to apply changes.
@@ -329,6 +388,14 @@ impl AppPrefs {
 default_env = "{default_env}"
 # REST polling interval in milliseconds.
 refresh_interval_ms = {refresh_ms}
+# Log file, rotated daily (<name>.YYYY-MM-DD) keeping the last 5. A leading ~ is
+# expanded. Default: the platform log directory. Overridden by --log-file.
+{log_file}
+# Log level: "error" | "warn" | "info" | "debug". Default: RUST_LOG, else a
+# built-in default. Overridden by --log-level.
+{log_level}
+# Log format: "text" | "json". Overridden by --log-format.
+{log_format}
 
 [ui]
 # Colour theme. Accepted values: "default" | "dark" | "high-contrast"
@@ -370,6 +437,9 @@ confirm_watchlist_remove = {confirm_remove}
 "#,
             default_env = self.app.default_env,
             refresh_ms = self.app.refresh_interval_ms,
+            log_file = log_file,
+            log_level = log_level,
+            log_format = log_format,
             theme = self.ui.theme,
             show_account = self.ui.show_account_panel,
             show_watchlist = self.ui.show_watchlist,
@@ -736,5 +806,91 @@ chart_marker = "dot"
         let toml_str = p.to_toml_string();
         let p2: AppPrefs = toml::from_str(&toml_str).unwrap();
         assert_eq!(p.proxy, p2.proxy);
+    }
+
+    // ── logging keys / load_quiet ────────────────────────────────────────────
+
+    #[test]
+    fn app_section_logging_keys_default_to_none_and_are_not_written() {
+        let toml = toml::to_string(&AppPrefs::default()).unwrap();
+        assert!(!toml.contains("log_file"), "got: {toml}");
+        assert!(!toml.contains("log_level"), "got: {toml}");
+        assert!(!toml.contains("log_format"), "got: {toml}");
+        let back: AppPrefs = toml::from_str(&toml).unwrap();
+        assert_eq!(back.app.log_file, None);
+    }
+
+    #[test]
+    fn app_section_parses_the_logging_keys() {
+        let prefs: AppPrefs = toml::from_str(
+            "[app]\nlog_file = \"~/.local/share/alpaca-trader/app.log\"\nlog_level = \"info\"\nlog_format = \"json\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            prefs.app.log_file,
+            Some(std::path::PathBuf::from(
+                "~/.local/share/alpaca-trader/app.log"
+            ))
+        );
+        assert_eq!(prefs.app.log_level.as_deref(), Some("info"));
+        assert_eq!(prefs.app.log_format.as_deref(), Some("json"));
+    }
+
+    #[test]
+    fn logging_keys_survive_a_write_and_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let mut prefs = AppPrefs::default();
+        prefs.app.log_file = Some("/tmp/x.log".into());
+        prefs.app.log_level = Some("warn".into());
+        prefs.write_to(&path).unwrap();
+        let loaded = AppPrefs::load_quiet_from(&path);
+        assert_eq!(loaded.app.log_file, Some("/tmp/x.log".into()));
+        assert_eq!(loaded.app.log_level.as_deref(), Some("warn"));
+    }
+
+    #[test]
+    fn load_quiet_from_a_missing_file_returns_defaults_without_creating_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        assert_eq!(AppPrefs::load_quiet_from(&path), AppPrefs::default());
+        assert!(!path.exists(), "load_quiet must have no side effects");
+    }
+
+    #[test]
+    fn load_quiet_from_a_malformed_file_returns_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "this is = not [valid toml").unwrap();
+        assert_eq!(AppPrefs::load_quiet_from(&path), AppPrefs::default());
+    }
+
+    #[test]
+    fn load_quiet_does_not_panic_with_the_real_config_path() {
+        let _ = AppPrefs::load_quiet();
+    }
+
+    #[test]
+    fn default_config_documents_the_logging_keys_as_comments() {
+        let text = AppPrefs::default().to_toml_string();
+        assert!(text.contains("# log_file = "), "got: {text}");
+        assert!(text.contains("# log_level = "), "got: {text}");
+        assert!(text.contains("# log_format = "), "got: {text}");
+        // Still valid TOML with everything defaulted.
+        let back: AppPrefs = toml::from_str(&text).unwrap();
+        assert_eq!(back.app, AppSection::default());
+    }
+
+    #[test]
+    fn set_logging_keys_are_written_out_and_not_lost_on_save() {
+        let mut prefs = AppPrefs::default();
+        prefs.app.log_file = Some(r"C:\logs\at.log".into());
+        prefs.app.log_level = Some("debug".into());
+        prefs.app.log_format = Some("json".into());
+        let text = prefs.to_toml_string();
+        let back: AppPrefs = toml::from_str(&text).unwrap();
+        assert_eq!(back.app.log_file, Some(r"C:\logs\at.log".into()));
+        assert_eq!(back.app.log_level.as_deref(), Some("debug"));
+        assert_eq!(back.app.log_format.as_deref(), Some("json"));
     }
 }
