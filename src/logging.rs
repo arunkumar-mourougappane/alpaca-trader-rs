@@ -852,10 +852,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir_err = file_target(Some(tmp.path()), Path::new("/d")).unwrap_err();
         assert!(dir_err.to_string().contains("is a directory"), "{dir_err}");
-        // Ends in `..`, so it has no file name; the parent does not exist, so it
-        // is not (yet) a directory either.
-        let root_err =
-            file_target(Some(Path::new("/no-such-dir-xyz/..")), Path::new("/d")).unwrap_err();
+        // Ends in `..`, so it has no file name. Two levels deep so that the `..`
+        // still resolves to a missing directory where it is collapsed textually
+        // (Windows); one level would collapse to the root, which is a directory.
+        let root_err = file_target(
+            Some(Path::new("/no-such-dir-xyz/no-such-sub/..")),
+            Path::new("/d"),
+        )
+        .unwrap_err();
         assert!(root_err.to_string().contains("no file name"), "{root_err}");
     }
 
