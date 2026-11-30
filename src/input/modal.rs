@@ -27,10 +27,18 @@ fn copy_selected_news_url(app: &mut App, symbol: &str) {
     match article.map(|a| a.url.clone()) {
         None => app.push_transient_status("No news to copy"),
         Some(None) => app.push_transient_status("This article has no link"),
-        Some(Some(url)) => match crate::clipboard::copy_to_clipboard(&url) {
-            Ok(()) => app.push_transient_status("Copied article link to clipboard"),
-            Err(e) => app.push_transient_status(e),
-        },
+        Some(Some(url)) => {
+            let status = news_copy_status(crate::clipboard::copy_to_clipboard(&url));
+            app.push_transient_status(status);
+        }
+    }
+}
+
+/// Status-bar text for the outcome of copying a news link to the clipboard.
+fn news_copy_status(result: Result<(), String>) -> String {
+    match result {
+        Ok(()) => "Copied article link to clipboard".to_string(),
+        Err(e) => e,
     }
 }
 
@@ -4596,6 +4604,22 @@ mod tests {
             prefs_state(&app).draft.safety.confirm_watchlist_remove,
             before,
             "Safety text edit should be a no-op (no text fields in Safety)"
+        );
+    }
+
+    #[test]
+    fn news_copy_status_reports_success() {
+        assert_eq!(
+            super::news_copy_status(Ok(())),
+            "Copied article link to clipboard"
+        );
+    }
+
+    #[test]
+    fn news_copy_status_forwards_the_clipboard_error() {
+        assert_eq!(
+            super::news_copy_status(Err("Clipboard error: no display".into())),
+            "Clipboard error: no display"
         );
     }
 }

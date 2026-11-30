@@ -5115,4 +5115,43 @@ mod tests {
         let output = render_symbol_detail_to_string(&mut app, "AAPL");
         assert!(output.contains('…'), "got: {output}");
     }
+
+    #[test]
+    fn render_symbol_detail_news_omits_meta_when_source_and_age_are_unknown() {
+        let mut app = make_test_app();
+        let mut article = news_article("Bare headline", "", "not a timestamp");
+        article.url = None;
+        app.news_cache.insert("AAPL".into(), vec![article]);
+        let output = render_symbol_detail_to_string(&mut app, "AAPL");
+        let line = output
+            .lines()
+            .find(|l| l.contains("Bare headline"))
+            .expect("headline rendered");
+        assert!(
+            !line.contains('('),
+            "no source/age means no suffix, got: {line}"
+        );
+    }
+
+    #[test]
+    fn render_news_section_with_no_list_height_draws_nothing_and_does_not_panic() {
+        let mut app = make_test_app();
+        app.news_cache.insert(
+            "AAPL".into(),
+            vec![news_article("Hidden", "src", "2026-05-12T12:00:00Z")],
+        );
+        let backend = TestBackend::new(60, 5);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let label = Rect::new(0, 0, 60, 1);
+                let list = Rect::new(0, 1, 60, 0);
+                render_news_section(frame, label, list, "AAPL", &app);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("News"), "label row still renders");
+        assert!(!text.contains("Hidden"), "no list rows when height is 0");
+    }
 }
