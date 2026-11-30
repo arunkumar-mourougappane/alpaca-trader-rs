@@ -250,6 +250,7 @@ Triggered by `?` from any context.
 ║  o    New order (pre-fills symbol)       ║
 ║  c    Cancel selected order              ║
 ║  a    Add symbol to watchlist            ║
+║  I/E  Import / export watchlist symbols  ║
 ║  d    Remove symbol from watchlist       ║
 ║  A    Set price alert (Watchlist)        ║
 ║  Shift-C  Clear all price alerts         ║
@@ -365,6 +366,8 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | Key | Action |
 |-----|--------|
 | `a` | Open Add Symbol text input |
+| `I` | Open the bulk-import dialog. Paste or type symbols separated by commas, spaces or newlines; a live tally shows new / duplicate / invalid counts. `Enter` adds every valid new symbol in a single `PUT /watchlists/{id}` request (existing symbols are kept); `Esc` cancels. Bracketed paste is enabled so pasted newlines separate symbols instead of submitting |
+| `E` | Export the watchlist as a comma-separated list on the clipboard (the list is shown in the status bar if the clipboard is unavailable) |
 | `d` | Remove selected symbol (confirmation prompt) |
 | `/` | Focus inline search bar; filters rows as you type |
 | `A` | Open Set Alert modal for the selected symbol (above/below price threshold) |

@@ -166,7 +166,7 @@ alpaca-trader --reset live    # remove live keychain entries
 | `1`–`4` / `Tab` / `Shift-Tab` | Switch panels |
 | `j`/`k` · `↑`/`↓` · `gg`/`G` | Navigate · jump first/last |
 | `Enter` | Open symbol / position detail |
-| `o` | New order · `c` Copy symbol / Cancel order · `a`/`d` Add/remove from watchlist |
+| `o` | New order · `c` Copy symbol / Cancel order · `a`/`d` Add/remove from watchlist · `I`/`E` Import/export watchlist symbols |
 | `/` · `Ctrl-F` | Search (watchlist filter on Watchlist tab; global search on all others) |
 | `s` / `S` | Cycle sort column / toggle direction (Positions & Orders) |
 | `f` | Symbol filter (Orders panel) |

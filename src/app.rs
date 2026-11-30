@@ -652,6 +652,18 @@ pub enum Modal {
         input: String,
         watchlist_id: String,
     },
+    /// Bulk watchlist import: a free-text area for comma/space/newline-separated
+    /// symbols.
+    ///
+    /// Triggered by `I` on the Watchlist tab. Typed or pasted text accumulates in
+    /// `input`; `Enter` adds every valid, new symbol in a single request and
+    /// `Esc` cancels.
+    BulkImport {
+        /// Raw text typed or pasted so far.
+        input: String,
+        /// UUID of the watchlist the symbols will be added to.
+        watchlist_id: String,
+    },
     /// Floating search input for looking up any ticker symbol globally.
     ///
     /// User types a symbol and presses `Enter` to open [`Modal::SymbolDetail`]

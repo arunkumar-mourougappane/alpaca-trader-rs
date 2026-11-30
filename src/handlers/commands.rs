@@ -10,6 +10,28 @@ use crate::commands::Command;
 use crate::events::Event;
 use crate::types::{OrderRequest, StopLossLeg, TakeProfitLeg, TimeInForce};
 
+/// Status text after a bulk import, e.g. `"Added 3 symbols, 1 duplicate skipped"`.
+fn import_summary(added: usize, duplicates: usize, invalid: usize) -> String {
+    let noun = if added == 1 { "symbol" } else { "symbols" };
+    let mut skipped = Vec::new();
+    if duplicates > 0 {
+        let noun = if duplicates == 1 {
+            "duplicate"
+        } else {
+            "duplicates"
+        };
+        skipped.push(format!("{duplicates} {noun}"));
+    }
+    if invalid > 0 {
+        skipped.push(format!("{invalid} invalid"));
+    }
+    if skipped.is_empty() {
+        format!("Added {added} {noun}")
+    } else {
+        format!("Added {added} {noun}, {} skipped", skipped.join(", "))
+    }
+}
+
 /// Number of headlines requested per symbol.
 const NEWS_LIMIT: u32 = 10;
 
@@ -163,6 +185,38 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
                     error!(error = %e, "add to watchlist failed");
                     let _ = tx
                         .send(Event::StatusMsg(format!("Watchlist error: {e}")))
+                        .await;
+                }
+            }
+        }
+
+        Command::ImportWatchlist {
+            watchlist_id,
+            name,
+            symbols,
+            added,
+            duplicates,
+            invalid,
+        } => {
+            info!(
+                added,
+                duplicates, invalid, "importing symbols into watchlist"
+            );
+            let refs: Vec<&str> = symbols.iter().map(String::as_str).collect();
+            match client
+                .replace_watchlist(&watchlist_id, Some(&name), &refs)
+                .await
+            {
+                Ok(wl) => {
+                    let _ = tx.send(Event::WatchlistUpdated(wl)).await;
+                    let _ = tx
+                        .send(Event::StatusMsg(import_summary(added, duplicates, invalid)))
+                        .await;
+                }
+                Err(e) => {
+                    error!(error = %e, "watchlist import failed");
+                    let _ = tx
+                        .send(Event::StatusMsg(format!("Watchlist import failed: {e}")))
                         .await;
                 }
             }
@@ -891,5 +945,107 @@ mod tests {
                 .any(|e| matches!(e, Event::NewsReceived { .. })),
             "a failure must not be reported as an empty (cacheable) result"
         );
+    }
+
+    #[test]
+    fn import_summary_formats_counts_and_pluralisation() {
+        assert_eq!(import_summary(1, 0, 0), "Added 1 symbol");
+        assert_eq!(import_summary(3, 0, 0), "Added 3 symbols");
+        assert_eq!(
+            import_summary(3, 1, 0),
+            "Added 3 symbols, 1 duplicate skipped"
+        );
+        assert_eq!(
+            import_summary(2, 2, 0),
+            "Added 2 symbols, 2 duplicates skipped"
+        );
+        assert_eq!(
+            import_summary(2, 0, 3),
+            "Added 2 symbols, 3 invalid skipped"
+        );
+        assert_eq!(
+            import_summary(1, 1, 1),
+            "Added 1 symbol, 1 duplicate, 1 invalid skipped"
+        );
+    }
+
+    #[tokio::test]
+    async fn import_watchlist_puts_the_full_list_once_and_reports_the_summary() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/watchlists/wl-1"))
+            .and(wiremock::matchers::body_json(json!({
+                "name": "Primary",
+                "symbols": ["AAPL", "TSLA", "GOOG"]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(watchlist_response()))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+
+        execute_one(
+            Command::ImportWatchlist {
+                watchlist_id: "wl-1".into(),
+                name: "Primary".into(),
+                symbols: vec!["AAPL".into(), "TSLA".into(), "GOOG".into()],
+                added: 2,
+                duplicates: 1,
+                invalid: 0,
+            },
+            &tx,
+            &client,
+            &notify,
+        )
+        .await;
+
+        let events = collect_events(&mut rx).await;
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::WatchlistUpdated(_))));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::StatusMsg(m) if m == "Added 2 symbols, 1 duplicate skipped"
+        )));
+    }
+
+    #[tokio::test]
+    async fn import_watchlist_api_error_reports_failure_and_does_not_update() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/watchlists/wl-1"))
+            .respond_with(ResponseTemplate::new(422))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+
+        execute_one(
+            Command::ImportWatchlist {
+                watchlist_id: "wl-1".into(),
+                name: "Primary".into(),
+                symbols: vec!["ZZZZ".into()],
+                added: 1,
+                duplicates: 0,
+                invalid: 0,
+            },
+            &tx,
+            &client,
+            &notify,
+        )
+        .await;
+
+        let events = collect_events(&mut rx).await;
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::StatusMsg(m) if m.starts_with("Watchlist import failed"))));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::WatchlistUpdated(_))));
     }
 }

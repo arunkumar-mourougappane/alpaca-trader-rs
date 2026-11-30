@@ -27,6 +27,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
         Modal::Confirm { .. } => popup_area(area, 40, 25),
         Modal::ConfirmRemoveWatchlist { .. } => popup_area(area, 42, 22),
         Modal::AddSymbol { .. } => popup_area(area, 35, 20),
+        Modal::BulkImport { .. } => popup_area(area, 50, 50),
         Modal::GlobalSearch { .. } => popup_area(area, 35, 20),
         Modal::PositionDetail { .. } => popup_area(area, 60, 92),
         Modal::SetAlert { .. } => popup_area(area, 42, 30),
@@ -48,6 +49,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
             render_confirm_remove_watchlist(frame, area, symbol, app)
         }
         Modal::AddSymbol { input, .. } => render_add_symbol(frame, area, input, app),
+        Modal::BulkImport { input, .. } => render_bulk_import(frame, area, input, app),
         Modal::GlobalSearch { query } => render_global_search(frame, area, query, app),
         Modal::PositionDetail { symbol } => render_position_detail(frame, area, symbol, app),
         Modal::SetAlert {
@@ -94,6 +96,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
         ("c", "Copy symbol (Watchlist/Positions) / Cancel order"),
         ("a", "Add symbol to watchlist"),
         ("A", "Set price alert (Watchlist)"),
+        ("I / E", "Import / export symbols (Watchlist)"),
         ("d", "Remove symbol from watchlist"),
         ("r", "Force refresh"),
         ("/", "Search / filter watchlist"),
@@ -1419,6 +1422,71 @@ fn render_confirm_account_toggle(frame: &mut Frame, area: Rect, target: &AlpacaE
         Span::styled("[n / Esc] Cancel", c.negative_style()),
     ]);
     frame.render_widget(Paragraph::new(buttons), chunks[2]);
+}
+
+/// Bulk watchlist import: a text area for pasted/typed symbols with a live
+/// "new / duplicate / invalid" tally.
+fn render_bulk_import(frame: &mut Frame, area: Rect, input: &str, app: &App) {
+    let popup = popup_area(area, 50, 50);
+    frame.render_widget(Clear, popup);
+
+    let c = app.current_theme.colors();
+
+    let block = Block::default()
+        .title(" Import Symbols ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .border_style(c.accent_style());
+
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    frame.render_widget(
+        Paragraph::new("  Paste or type symbols (comma, space or one per line):")
+            .style(c.dim_style()),
+        chunks[0],
+    );
+
+    let mut text = format!("{input}▋");
+    text.insert_str(0, "  ");
+    frame.render_widget(
+        Paragraph::new(text.replace('\n', "\n  "))
+            .style(c.bold_style())
+            .wrap(ratatui::widgets::Wrap { trim: false }),
+        chunks[1],
+    );
+
+    let existing: Vec<String> = app
+        .watchlist
+        .iter()
+        .flat_map(|wl| wl.assets.iter().map(|a| a.symbol.clone()))
+        .collect();
+    let plan = crate::input::watchlist::plan_import(input, &existing);
+    frame.render_widget(
+        Paragraph::new(format!(
+            "  {} new · {} duplicate · {} invalid",
+            plan.new_symbols.len(),
+            plan.duplicates,
+            plan.invalid
+        ))
+        .style(c.accent_style()),
+        chunks[2],
+    );
+
+    frame.render_widget(
+        Paragraph::new("  Enter:Import  Esc:Cancel").style(c.dim_style()),
+        chunks[3],
+    );
 }
 
 fn render_add_symbol(frame: &mut Frame, area: Rect, input: &str, app: &App) {
@@ -5153,5 +5221,72 @@ mod tests {
         let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
         assert!(text.contains("News"), "label row still renders");
         assert!(!text.contains("Hidden"), "no list rows when height is 0");
+    }
+
+    // ── bulk import modal ────────────────────────────────────────────────────
+
+    fn render_bulk_import_to_string(app: &mut App, input: &str) -> String {
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render(
+                    frame,
+                    area,
+                    &Modal::BulkImport {
+                        input: input.into(),
+                        watchlist_id: "wl".into(),
+                    },
+                    app,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area().height as usize)
+            .map(|row| {
+                (0..buffer.area().width as usize)
+                    .map(|col| {
+                        buffer
+                            .cell(ratatui::layout::Position {
+                                x: col as u16,
+                                y: row as u16,
+                            })
+                            .map(|c| c.symbol().to_string())
+                            .unwrap_or_default()
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn render_bulk_import_shows_title_hint_and_footer() {
+        let mut app = make_test_app();
+        let output = render_bulk_import_to_string(&mut app, "");
+        assert!(output.contains("Import Symbols"), "got: {output}");
+        assert!(output.contains("one per line"), "got: {output}");
+        assert!(output.contains("Enter:Import"), "got: {output}");
+        assert!(output.contains("0 new"), "got: {output}");
+    }
+
+    #[test]
+    fn render_bulk_import_shows_typed_text_and_a_live_tally() {
+        let mut app = make_test_app();
+        app.watchlist = Some(make_watchlist(&["AAPL"]));
+        let output = render_bulk_import_to_string(&mut app, "AAPL, TSLA\nGOOG\n$$");
+        assert!(output.contains("TSLA"), "got: {output}");
+        assert!(output.contains("GOOG"), "got: {output}");
+        assert!(
+            output.contains("2 new · 1 duplicate · 1 invalid"),
+            "got: {output}"
+        );
+    }
+
+    #[test]
+    fn render_help_lists_import_export_keys() {
+        let output = render_help_to_string();
+        assert!(output.contains("Import / export"), "got: {output}");
     }
 }
