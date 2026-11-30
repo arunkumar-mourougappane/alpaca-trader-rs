@@ -164,6 +164,19 @@ alpaca-trader --log-file ~/alpaca.log --log-level debug --log-format json
 
 Command-line flags override the config file, and an explicit level overrides `RUST_LOG`.
 
+### Shell completions
+
+`alpaca-trader completions <SHELL>` prints a completion script to stdout (bash, zsh, fish, powershell and elvish are supported). It completes flags and their values (`--paper`, `--log-level debug|info|…`, `--reset paper|live`, `--log-file` paths) and the `completions` subcommand itself. It needs no credentials or config.
+
+| Shell | Install |
+|-------|---------|
+| bash | `alpaca-trader completions bash > ~/.local/share/bash-completion/completions/alpaca-trader` (needs `bash-completion` v2), or add `source <(alpaca-trader completions bash)` to `~/.bashrc` |
+| zsh | `mkdir -p ~/.zsh/completions && alpaca-trader completions zsh > ~/.zsh/completions/_alpaca-trader`, then in `~/.zshrc` before `compinit`: `fpath=(~/.zsh/completions $fpath)` |
+| fish | `alpaca-trader completions fish > ~/.config/fish/completions/alpaca-trader.fish` |
+| PowerShell | add `alpaca-trader completions powershell \| Out-String \| Invoke-Expression` to your `$PROFILE` |
+
+Open a new shell afterwards. Regenerate the script after upgrading, since new flags only appear in a fresh one.
+
 The header badge shows **[PAPER]** in cyan or **[LIVE]** in red at all times.
 
 ```bash

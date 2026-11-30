@@ -2,7 +2,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser, Subcommand};
 use crossterm::{
     event::{EnableBracketedPaste, EnableMouseCapture},
     execute,
@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use alpaca_trader_rs::{
     client::AlpacaClient,
+    completions::{write_completions, Shell},
     config::{AlpacaConfig, AlpacaEnv},
     events::Event,
     logging::{LogFormat, LogLevel, LogSettings},
@@ -27,6 +28,9 @@ use alpaca_trader_rs::{
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
     /// Connect to the paper-trading environment (simulated funds).
     /// Omit to use the live account (real money — default).
     #[arg(long)]
@@ -50,7 +54,7 @@ struct Args {
     ///
     /// Rotated daily (`<name>.YYYY-MM-DD`), keeping the last 5 files.
     /// Overrides `log_file` in the config file.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
     log_file: Option<std::path::PathBuf>,
 
     /// Log verbosity. Overrides `log_level` in the config file and `RUST_LOG`.
@@ -61,6 +65,18 @@ struct Args {
     /// Overrides `log_format` in the config file.
     #[arg(long, value_enum, value_name = "FORMAT")]
     log_format: Option<LogFormat>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Print a shell completion script to stdout.
+    ///
+    /// Example: `alpaca-trader completions zsh > ~/.zsh/completions/_alpaca-trader`
+    Completions {
+        /// Shell to generate the script for.
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 // Bridge library modules into the binary crate so sub-modules can use `crate::config` etc.
@@ -98,6 +114,12 @@ use update::update;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+
+    // `completions` only prints a script: no logging, config or credentials.
+    if let Some(Commands::Completions { shell }) = args.command {
+        write_completions(shell, &mut Args::command(), &mut io::stdout());
+        return Ok(());
+    }
 
     // Load .env in debug builds only; release builds rely solely on the OS keychain.
     #[cfg(debug_assertions)]
@@ -465,5 +487,48 @@ fn switch_account(
 
     for ev in keep {
         update(app, ev);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Args::command().debug_assert();
+    }
+
+    #[test]
+    fn completions_subcommand_parses_every_shell() {
+        for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+            let args = Args::try_parse_from(["alpaca-trader", "completions", shell]).unwrap();
+            assert!(matches!(args.command, Some(Commands::Completions { .. })));
+        }
+    }
+
+    #[test]
+    fn completions_rejects_an_unknown_shell_and_a_missing_shell() {
+        assert!(Args::try_parse_from(["alpaca-trader", "completions", "tcsh"]).is_err());
+        assert!(Args::try_parse_from(["alpaca-trader", "completions"]).is_err());
+    }
+
+    #[test]
+    fn running_without_a_subcommand_still_works_with_the_existing_flags() {
+        let args = Args::try_parse_from(["alpaca-trader", "--paper", "--dry-run"]).unwrap();
+        assert!(args.command.is_none());
+        assert!(args.paper && args.dry_run);
+    }
+
+    #[test]
+    fn generated_scripts_cover_the_real_cli() {
+        for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::PowerShell] {
+            let mut out = Vec::new();
+            write_completions(shell, &mut Args::command(), &mut out);
+            let text = String::from_utf8(out).unwrap();
+            for expected in ["paper", "dry-run", "log-file", "log-level", "completions"] {
+                assert!(text.contains(expected), "{shell} script lacks {expected}");
+            }
+        }
     }
 }
