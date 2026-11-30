@@ -585,6 +585,72 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
             }),
         },
 
+        // Bulk import: typed/pasted text accumulates; Enter imports every valid,
+        // new symbol in one request. Nothing to add keeps the dialog open.
+        Modal::BulkImport {
+            mut input,
+            watchlist_id,
+        } => match key.code {
+            KeyCode::Char(c) => {
+                input.push(c.to_ascii_uppercase());
+                Some(Modal::BulkImport {
+                    input,
+                    watchlist_id,
+                })
+            }
+            KeyCode::Backspace => {
+                input.pop();
+                Some(Modal::BulkImport {
+                    input,
+                    watchlist_id,
+                })
+            }
+            KeyCode::Enter => {
+                let existing: Vec<String> = app
+                    .watchlist
+                    .iter()
+                    .flat_map(|wl| wl.assets.iter().map(|a| a.symbol.clone()))
+                    .collect();
+                let plan = super::watchlist::plan_import(&input, &existing);
+                if plan.new_symbols.is_empty() {
+                    app.push_transient_status(format!(
+                        "No new symbols to import ({} duplicate, {} invalid)",
+                        plan.duplicates, plan.invalid
+                    ));
+                    Some(Modal::BulkImport {
+                        input,
+                        watchlist_id,
+                    })
+                } else {
+                    let name = app
+                        .watchlist
+                        .as_ref()
+                        .map(|wl| wl.name.clone())
+                        .unwrap_or_default();
+                    let added = plan.new_symbols.len();
+                    let mut symbols = existing;
+                    symbols.extend(plan.new_symbols);
+                    send_command(
+                        app,
+                        Command::ImportWatchlist {
+                            watchlist_id,
+                            name,
+                            symbols,
+                            added,
+                            duplicates: plan.duplicates,
+                            invalid: plan.invalid,
+                        },
+                        format!("Importing {added} symbols…"),
+                    );
+                    None
+                }
+            }
+            _ => Some(Modal::BulkImport {
+                input,
+                watchlist_id,
+            }),
+        },
+
         Modal::GlobalSearch { mut query } => match key.code {
             KeyCode::Char(c) => {
                 query.push(c.to_ascii_uppercase());

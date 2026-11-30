@@ -23,6 +23,8 @@ pub enum StreamKind {
 pub enum Event {
     /// A keyboard key was pressed.
     Input(KeyEvent),
+    /// Text pasted into the terminal (bracketed paste), newlines preserved.
+    Paste(String),
     /// A mouse event occurred (click, scroll, etc.).
     Mouse(MouseEvent),
     /// The terminal was resized to the given `(columns, rows)`.

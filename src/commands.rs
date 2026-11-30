@@ -51,6 +51,22 @@ pub enum Command {
         /// Ticker symbol to remove.
         symbol: String,
     },
+    /// Add many symbols to a watchlist in one `PUT /watchlists/{id}` request.
+    ImportWatchlist {
+        /// UUID of the target watchlist.
+        watchlist_id: String,
+        /// Current name of the watchlist (the PUT replaces name and symbols).
+        name: String,
+        /// The complete symbol list after the import: existing symbols first,
+        /// then the new ones.
+        symbols: Vec<String>,
+        /// Number of new symbols being added.
+        added: usize,
+        /// Entries skipped because they were already present or repeated.
+        duplicates: usize,
+        /// Entries skipped because they are not valid ticker symbols.
+        invalid: usize,
+    },
     /// Fetch intraday (1-minute) bars for the given ticker to populate the sparkline.
     FetchIntradayBars(String),
     /// Fetch recent news headlines for the given ticker (symbol detail modal).

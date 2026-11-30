@@ -128,6 +128,7 @@ pub fn update(app: &mut App, event: Event) {
                 .insert(symbol.clone(), Instant::now());
             app.intraday_bars.insert(symbol, bars);
         }
+        Event::Paste(text) => handle_paste(app, &text),
         Event::NewsReceived { symbol, articles } => {
             app.news_failed.remove(&symbol);
             app.news_cache.insert(symbol, articles);
@@ -172,6 +173,30 @@ pub fn update(app: &mut App, event: Event) {
             }
         }
         Event::Quit => app.should_quit = true,
+    }
+}
+
+/// Handle bracketed-paste text.
+///
+/// The bulk-import dialog takes the text verbatim so pasted newlines separate
+/// symbols instead of submitting. Everywhere else the paste is replayed as
+/// individual key presses, which is how the terminal delivered it before
+/// bracketed paste was enabled.
+fn handle_paste(app: &mut App, text: &str) {
+    if let Some(Modal::BulkImport { input, .. }) = &mut app.modal {
+        input.push_str(&text.replace('\r', "").to_ascii_uppercase());
+        return;
+    }
+    for ch in text.chars().filter(|&c| c != '\r') {
+        let code = if ch == '\n' {
+            KeyCode::Enter
+        } else {
+            KeyCode::Char(ch)
+        };
+        handle_key(
+            app,
+            crossterm::event::KeyEvent::new(code, KeyModifiers::NONE),
+        );
     }
 }
 
@@ -4692,5 +4717,129 @@ mod tests {
         update(&mut app, key(KeyCode::Char('k')));
         assert_eq!(app.news_selected, 0);
         assert!(matches!(app.modal, Some(Modal::PositionDetail { .. })));
+    }
+
+    // ── bulk watchlist import ────────────────────────────────────────────────
+
+    fn import_app(existing: &[&str]) -> (App, tokio::sync::mpsc::Receiver<Command>) {
+        let (mut app, rx) = app_with_rx();
+        app.active_tab = Tab::Watchlist;
+        app.watchlist = Some(make_watchlist(existing));
+        (app, rx)
+    }
+
+    fn bulk_input_is(app: &App, expected: &str) -> bool {
+        matches!(&app.modal, Some(Modal::BulkImport { input, .. }) if input == expected)
+    }
+
+    #[test]
+    fn bulk_import_typing_uppercases_and_backspace_deletes() {
+        let (mut app, _rx) = import_app(&[]);
+        update(&mut app, key(KeyCode::Char('I')));
+        for c in "aapl,".chars() {
+            update(&mut app, key(KeyCode::Char(c)));
+        }
+        assert!(bulk_input_is(&app, "AAPL,"), "modal: {:?}", app.modal);
+        update(&mut app, key(KeyCode::Backspace));
+        assert!(bulk_input_is(&app, "AAPL"), "modal: {:?}", app.modal);
+    }
+
+    #[test]
+    fn bulk_import_enter_sends_one_command_with_existing_plus_new_symbols() {
+        let (mut app, mut cmd_rx) = import_app(&["AAPL"]);
+        update(&mut app, key(KeyCode::Char('I')));
+        update(&mut app, Event::Paste("aapl, tsla\nGOOG\n$$ tsla".into()));
+        update(&mut app, key(KeyCode::Enter));
+
+        assert!(
+            app.modal.is_none(),
+            "modal closes after a successful import"
+        );
+        let cmd = cmd_rx.try_recv().unwrap();
+        assert!(
+            matches!(
+                &cmd,
+                Command::ImportWatchlist {
+                    watchlist_id,
+                    name,
+                    symbols,
+                    added: 2,
+                    duplicates: 2,
+                    invalid: 1,
+                } if watchlist_id == "11111111-1111-1111-1111-111111111111"
+                    && name == "Test"
+                    && symbols.iter().eq(["AAPL", "TSLA", "GOOG"].iter())
+            ),
+            "got {cmd:?}"
+        );
+        assert!(cmd_rx.try_recv().is_err(), "exactly one request is sent");
+    }
+
+    #[test]
+    fn bulk_import_enter_with_nothing_new_keeps_the_modal_open() {
+        let (mut app, mut cmd_rx) = import_app(&["AAPL"]);
+        update(&mut app, key(KeyCode::Char('I')));
+        update(&mut app, Event::Paste("aapl 123".into()));
+        update(&mut app, key(KeyCode::Enter));
+
+        assert!(matches!(app.modal, Some(Modal::BulkImport { .. })));
+        assert!(cmd_rx.try_recv().is_err());
+        assert_eq!(
+            app.current_status_text(),
+            "No new symbols to import (1 duplicate, 1 invalid)"
+        );
+    }
+
+    #[test]
+    fn bulk_import_esc_cancels_without_sending() {
+        let (mut app, mut cmd_rx) = import_app(&[]);
+        update(&mut app, key(KeyCode::Char('I')));
+        update(&mut app, Event::Paste("TSLA".into()));
+        update(&mut app, key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert!(cmd_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn bulk_import_ignores_unrelated_keys() {
+        let (mut app, _rx) = import_app(&[]);
+        update(&mut app, key(KeyCode::Char('I')));
+        update(&mut app, key(KeyCode::Tab));
+        assert!(bulk_input_is(&app, ""), "modal: {:?}", app.modal);
+    }
+
+    #[test]
+    fn paste_into_bulk_import_keeps_newlines_and_drops_carriage_returns() {
+        let (mut app, _rx) = import_app(&[]);
+        update(&mut app, key(KeyCode::Char('I')));
+        update(&mut app, Event::Paste("aapl\r\ntsla\r\n".into()));
+        assert!(
+            bulk_input_is(&app, "AAPL\nTSLA\n"),
+            "modal: {:?}",
+            app.modal
+        );
+        assert!(matches!(app.modal, Some(Modal::BulkImport { .. })));
+    }
+
+    #[test]
+    fn paste_elsewhere_is_replayed_as_key_presses() {
+        let (mut app, mut cmd_rx) = import_app(&[]);
+        app.modal = Some(Modal::AddSymbol {
+            input: String::new(),
+            watchlist_id: "wl".into(),
+        });
+        update(&mut app, Event::Paste("tsla".into()));
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::AddSymbol { input, .. }) if input == "TSLA"
+        ));
+
+        // A trailing newline is an Enter, exactly as before bracketed paste.
+        update(&mut app, Event::Paste("\n".into()));
+        assert!(app.modal.is_none());
+        assert!(matches!(
+            cmd_rx.try_recv(),
+            Ok(Command::AddToWatchlist { symbol, .. }) if symbol == "TSLA"
+        ));
     }
 }
