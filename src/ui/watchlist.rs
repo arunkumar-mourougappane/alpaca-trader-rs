@@ -53,9 +53,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     let wl = match app.watchlist.clone() {
         Some(w) => w,
         None => {
+            let title = match app.active_watchlist_name() {
+                Some(name) => format!(" Watchlist: {name} "),
+                None => " Watchlist ".to_string(),
+            };
             let para = Paragraph::new("  Loading watchlist…")
                 .style(c.dim_style())
-                .block(Block::default().title(" Watchlist ").borders(Borders::ALL));
+                .block(Block::default().title(title).borders(Borders::ALL));
             frame.render_widget(para, area);
             return;
         }
@@ -175,7 +179,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         })
         .collect();
 
-    let title = format!(" Watchlist: {} ({}) ", wl.name, filtered.len());
+    // With more than one list, show which one this is (`[` / `]` switch).
+    let position = match (app.watchlists.len(), app.active_watchlist_index()) {
+        (n, Some(i)) if n > 1 => format!(" [{}/{}]", i + 1, n),
+        _ => String::new(),
+    };
+    let title = format!(" Watchlist: {}{} ({}) ", wl.name, position, filtered.len());
     let block = c.bordered_block(&title);
 
     let table = Table::new(
@@ -476,5 +485,62 @@ mod tests {
             "expected AAPL 🔔 in output, got:\n{}",
             output2
         );
+    }
+
+    // ── multiple watchlists ──────────────────────────────────────────────────
+
+    fn app_with_lists(count: usize, active: usize) -> crate::app::App {
+        let mut app = make_test_app();
+        let lists = (0..count)
+            .map(|i| crate::types::WatchlistSummary {
+                id: format!("wl-{i}"),
+                name: format!("List{i}"),
+            })
+            .collect();
+        app.set_watchlists(lists);
+        app.active_watchlist_id = Some(format!("wl-{active}"));
+        let mut wl = make_watchlist(&["AAPL", "TSLA"]);
+        wl.id = format!("wl-{active}");
+        wl.name = format!("List{active}");
+        app.watchlist = Some(wl);
+        app
+    }
+
+    #[test]
+    fn title_shows_the_position_when_there_are_several_watchlists() {
+        let mut app = app_with_lists(3, 1);
+        let output = render_watchlist_to_string(&mut app);
+        assert!(
+            output.contains("Watchlist: List1 [2/3] (2)"),
+            "got: {output}"
+        );
+    }
+
+    #[test]
+    fn title_is_unchanged_with_a_single_watchlist() {
+        let mut app = app_with_lists(1, 0);
+        let output = render_watchlist_to_string(&mut app);
+        assert!(output.contains("Watchlist: List0 (2)"), "got: {output}");
+        assert!(
+            !output.contains('['),
+            "no position marker for one list: {output}"
+        );
+    }
+
+    #[test]
+    fn loading_title_names_the_list_being_loaded() {
+        let mut app = app_with_lists(2, 1);
+        app.watchlist = None;
+        let output = render_watchlist_to_string(&mut app);
+        assert!(output.contains("Watchlist: List1"), "got: {output}");
+        assert!(output.contains("Loading watchlist"), "got: {output}");
+    }
+
+    #[test]
+    fn loading_title_is_plain_before_any_list_is_known() {
+        let mut app = make_test_app();
+        let output = render_watchlist_to_string(&mut app);
+        assert!(output.contains("Loading watchlist"), "got: {output}");
+        assert!(output.contains(" Watchlist "), "got: {output}");
     }
 }

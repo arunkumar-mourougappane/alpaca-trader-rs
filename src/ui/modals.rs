@@ -97,6 +97,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
         ("a", "Add symbol to watchlist"),
         ("A", "Set price alert (Watchlist)"),
         ("I / E", "Import / export symbols (Watchlist)"),
+        ("[ / ]", "Previous / next watchlist (Watchlist)"),
         ("d", "Remove symbol from watchlist"),
         ("r", "Force refresh"),
         ("/", "Search / filter watchlist"),
@@ -5295,5 +5296,14 @@ mod tests {
     fn render_help_lists_the_positions_export_key() {
         let output = render_help_to_string();
         assert!(output.contains("Export positions"), "got: {output}");
+    }
+
+    #[test]
+    fn render_help_lists_the_watchlist_cycling_keys() {
+        let output = render_help_to_string();
+        assert!(
+            output.contains("Previous / next watchlist"),
+            "got: {output}"
+        );
     }
 }

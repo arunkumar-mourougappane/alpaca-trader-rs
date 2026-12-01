@@ -251,6 +251,7 @@ Triggered by `?` from any context.
 ║  c    Cancel selected order              ║
 ║  a    Add symbol to watchlist            ║
 ║  I/E  Import / export watchlist symbols  ║
+║  [ ]  Previous / next watchlist          ║
 ║  d    Remove symbol from watchlist       ║
 ║  A    Set price alert (Watchlist)        ║
 ║  Shift-C  Clear all price alerts         ║
@@ -366,6 +367,7 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 
 | Key | Action |
 |-----|--------|
+| `[` / `]` | Show the previous / next watchlist, wrapping around. The title shows which one (`Watchlist: Tech [2/3] (12)`; with a single list it is unchanged). Add, remove, import, export and price alerts act on the list shown. The last list you chose is remembered in `config.toml` (`last_watchlist_id`) and used next time; if it no longer exists the first list is shown |
 | `a` | Open Add Symbol text input |
 | `I` | Open the bulk-import dialog. Paste or type symbols separated by commas, spaces or newlines; a live tally shows new / duplicate / invalid counts. `Enter` adds every valid new symbol in a single `PUT /watchlists/{id}` request (existing symbols are kept); `Esc` cancels. Bracketed paste is enabled so pasted newlines separate symbols instead of submitting |
 | `E` | Export the watchlist as a comma-separated list on the clipboard (the list is shown in the status bar if the clipboard is unavailable) |
