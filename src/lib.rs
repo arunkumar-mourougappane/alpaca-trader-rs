@@ -11,6 +11,7 @@ pub mod commands;
 pub mod completions;
 pub mod config;
 pub mod events;
+pub mod export;
 pub mod logging;
 pub mod prefs;
 pub mod proxy;

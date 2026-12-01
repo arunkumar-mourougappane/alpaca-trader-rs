@@ -20,7 +20,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
     // Register the popup bounding box so the mouse handler can dismiss the modal
     // when the user clicks outside it.
     app.hit_areas.modal_popup_area = Some(match modal {
-        Modal::Help => popup_area(area, 50, 78),
+        Modal::Help => popup_area(area, 50, 90),
         Modal::About => popup_area(area, 50, 60),
         Modal::OrderEntry(_) => popup_area(area, 50, 80),
         Modal::SymbolDetail(_) => popup_area(area, 60, 92),
@@ -66,7 +66,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
 }
 
 fn render_help(frame: &mut Frame, area: Rect, app: &App) {
-    let popup = popup_area(area, 50, 78);
+    let popup = popup_area(area, 50, 90);
     frame.render_widget(Clear, popup);
 
     let c = app.current_theme.colors();
@@ -102,6 +102,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
         ("/", "Search / filter watchlist"),
         ("s", "Cycle sort column (Positions / Orders)"),
         ("S", "Toggle sort direction ▲/▼ (Positions / Orders)"),
+        ("X", "Export positions to CSV (Positions)"),
         ("f", "Filter orders by symbol prefix"),
         ("F", "Clear orders symbol filter"),
         ("", ""),
@@ -5288,5 +5289,11 @@ mod tests {
     fn render_help_lists_import_export_keys() {
         let output = render_help_to_string();
         assert!(output.contains("Import / export"), "got: {output}");
+    }
+
+    #[test]
+    fn render_help_lists_the_positions_export_key() {
+        let output = render_help_to_string();
+        assert!(output.contains("Export positions"), "got: {output}");
     }
 }

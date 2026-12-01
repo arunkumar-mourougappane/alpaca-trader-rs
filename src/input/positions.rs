@@ -2,6 +2,24 @@ use crossterm::event::KeyCode;
 
 use crate::app::{App, Modal, OrderEntryState, OrderSide};
 
+/// Write a CSV snapshot of the current positions and report where it went.
+fn export_snapshot(app: &mut App) {
+    let status = match crate::export::export_positions(
+        &app.prefs.export,
+        &app.positions,
+        chrono::Local::now(),
+    ) {
+        Ok(path) => format!(
+            "Exported {} position{} to {}",
+            app.positions.len(),
+            if app.positions.len() == 1 { "" } else { "s" },
+            crate::export::display_path(&path, dirs::home_dir().as_deref())
+        ),
+        Err(e) => format!("Export failed: {e:#}"),
+    };
+    app.push_transient_status(status);
+}
+
 pub(crate) fn handle_positions_key(app: &mut App, key: crossterm::event::KeyEvent) {
     let len = app.positions.len();
 
@@ -34,6 +52,8 @@ pub(crate) fn handle_positions_key(app: &mut App, key: crossterm::event::KeyEven
         KeyCode::Char('S') => {
             app.positions_sort.toggle_dir();
         }
+        // 'X' (uppercase) — export the positions to a timestamped CSV file.
+        KeyCode::Char('X') => export_snapshot(app),
         _ => {}
     }
 }

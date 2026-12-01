@@ -92,6 +92,9 @@ mod config {
 mod events {
     pub use alpaca_trader_rs::events::*;
 }
+mod export {
+    pub use alpaca_trader_rs::export::*;
+}
 mod prefs {
     pub use alpaca_trader_rs::prefs::*;
 }
@@ -331,6 +334,20 @@ async fn main() -> anyhow::Result<()> {
         crossterm::event::DisableBracketedPaste
     )?;
     terminal.show_cursor()?;
+
+    // Optional positions snapshot (`csv_snapshot_on_exit`), reported once the
+    // terminal is back to normal so the message is visible.
+    match export::snapshot_on_exit(&app.prefs.export, &app.positions, chrono::Local::now()) {
+        Some(Ok(path)) => println!(
+            "Exported positions to {}",
+            export::display_path(&path, dirs::home_dir().as_deref())
+        ),
+        Some(Err(e)) => {
+            tracing::error!(error = %e, "snapshot on exit failed");
+            eprintln!("Snapshot on exit failed: {e:#}");
+        }
+        None => {}
+    }
 
     Ok(())
 }

@@ -4842,4 +4842,83 @@ mod tests {
             Ok(Command::AddToWatchlist { symbol, .. }) if symbol == "TSLA"
         ));
     }
+
+    // ── X: CSV snapshot of positions ─────────────────────────────────────────
+
+    fn snapshot_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn x_on_positions_tab_writes_a_csv_and_reports_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("snaps");
+        let (mut app, _rx) = positions_app();
+        app.prefs.export.csv_snapshot_dir = Some(dir.clone());
+
+        update(&mut app, key(KeyCode::Char('X')));
+
+        let files = snapshot_files(&dir);
+        assert_eq!(files.len(), 1, "got: {files:?}");
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        assert!(text.starts_with(crate::export::CSV_HEADER));
+        assert!(
+            text.contains(",AAPL,10,1550.00,150.00,50.00,0.033,155.00"),
+            "got: {text}"
+        );
+
+        let status = app.current_status_text();
+        assert!(
+            status.starts_with("Exported 1 position to "),
+            "got: {status}"
+        );
+        assert!(
+            status.ends_with(files[0].file_name().unwrap().to_str().unwrap()),
+            "status should name the file; got: {status}"
+        );
+    }
+
+    #[test]
+    fn x_with_no_positions_reports_it_and_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = make_test_app();
+        app.active_tab = Tab::Positions;
+        app.prefs.export.csv_snapshot_dir = Some(tmp.path().to_path_buf());
+
+        update(&mut app, key(KeyCode::Char('X')));
+
+        assert_eq!(
+            app.current_status_text(),
+            "Export failed: no positions to export"
+        );
+        assert!(snapshot_files(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn x_reports_a_write_failure_instead_of_panicking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("not-a-dir");
+        std::fs::write(&blocker, "").unwrap();
+        let (mut app, _rx) = positions_app();
+        app.prefs.export.csv_snapshot_dir = Some(blocker);
+
+        update(&mut app, key(KeyCode::Char('X')));
+
+        let status = app.current_status_text();
+        assert!(status.starts_with("Export failed: "), "got: {status}");
+    }
+
+    #[test]
+    fn x_does_nothing_outside_the_positions_tab() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = positions_app();
+        app.active_tab = Tab::Watchlist;
+        app.prefs.export.csv_snapshot_dir = Some(tmp.path().to_path_buf());
+
+        update(&mut app, key(KeyCode::Char('X')));
+
+        assert!(snapshot_files(tmp.path()).is_empty());
+    }
 }

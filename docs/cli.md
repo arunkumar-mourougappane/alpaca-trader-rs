@@ -29,6 +29,26 @@ Preferences live in `config.toml` (created on first run, editable in the app wit
 
 Command-line options override the config file.
 
+## CSV snapshots
+
+Press `X` on the Positions tab to write the current positions to a timestamped CSV file, for spreadsheets or scripts. The status bar shows where it went. Nothing is written if there are no positions.
+
+Files are named `YYYY-MM-DD_HH-MM-SS.csv` and have these columns, with amounts exactly as Alpaca returns them:
+
+```text
+timestamp,symbol,qty,market_value,avg_cost,unrealized_pl,unrealized_plpc,current_price
+```
+
+By default they go to `alpaca-trader/snapshots` under your data directory (`~/.local/share` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows). New files are readable by you only on Linux and macOS, since they hold account data. To change where they go, or to also take a snapshot whenever the app quits, edit the config file:
+
+```toml
+[export]
+csv_snapshot_on_exit = true          # default: false
+csv_snapshot_dir = "~/trading/logs"  # default: the directory above; ~ is expanded
+```
+
+The snapshot on exit is skipped when there are no positions and is announced once the terminal is restored. A second snapshot in the same second overwrites the first.
+
 ## Logging
 
 Logs go to a daily-rotating file, never to the terminal (the TUI owns it). By default that is the platform log directory:
