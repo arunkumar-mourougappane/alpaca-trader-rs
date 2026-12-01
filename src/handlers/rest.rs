@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc::Sender, Notify};
 use tokio_util::sync::CancellationToken;
 
+use crate::app::WatchlistSelection;
 use crate::client::AlpacaClient;
 use crate::events::Event;
 use crate::prefs::AppPrefs;
@@ -13,6 +14,7 @@ pub async fn run(
     client: Arc<AlpacaClient>,
     refresh_notify: Arc<Notify>,
     prefs: AppPrefs,
+    selection: WatchlistSelection,
 ) {
     let mut interval = tokio::time::interval(prefs.refresh_interval());
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -20,10 +22,10 @@ pub async fn run(
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                poll_all(&client, &tx).await;
+                poll_all(&client, &tx, &selection).await;
             }
             _ = refresh_notify.notified() => {
-                poll_all(&client, &tx).await;
+                poll_all(&client, &tx, &selection).await;
                 let _ = tx.send(Event::StatusMsg(String::new())).await;
             }
             _ = cancel.cancelled() => break,
@@ -31,15 +33,19 @@ pub async fn run(
     }
 }
 
-pub async fn poll_once(tx: Sender<Event>, client: Arc<AlpacaClient>) {
-    tokio::join!(poll_all(&client, &tx), async {
+pub async fn poll_once(
+    tx: Sender<Event>,
+    client: Arc<AlpacaClient>,
+    selection: WatchlistSelection,
+) {
+    tokio::join!(poll_all(&client, &tx, &selection), async {
         let _ = tx.send(Event::FetchStarted).await;
         poll_portfolio_history(&client, &tx).await;
         let _ = tx.send(Event::FetchComplete).await;
     },);
 }
 
-async fn poll_all(client: &AlpacaClient, tx: &Sender<Event>) {
+async fn poll_all(client: &AlpacaClient, tx: &Sender<Event>, selection: &WatchlistSelection) {
     tokio::join!(
         async {
             let _ = tx.send(Event::FetchStarted).await;
@@ -63,7 +69,7 @@ async fn poll_all(client: &AlpacaClient, tx: &Sender<Event>) {
         },
         async {
             let _ = tx.send(Event::FetchStarted).await;
-            poll_watchlist(client, tx).await;
+            poll_watchlist(client, tx, selection).await;
             let _ = tx.send(Event::FetchComplete).await;
         },
     );
@@ -117,7 +123,10 @@ async fn poll_clock(client: &AlpacaClient, tx: &Sender<Event>) {
     }
 }
 
-async fn poll_watchlist(client: &AlpacaClient, tx: &Sender<Event>) {
+/// Fetch the watchlist the user has selected (the first one when none is
+/// selected or the selection no longer exists), after reporting every list so
+/// the UI can cycle between them.
+async fn poll_watchlist(client: &AlpacaClient, tx: &Sender<Event>, selection: &WatchlistSelection) {
     if client.is_paper() {
         let _ = tx.send(Event::WatchlistUnavailable).await;
         return;
@@ -132,10 +141,16 @@ async fn poll_watchlist(client: &AlpacaClient, tx: &Sender<Event>) {
             return;
         }
     };
-    if summaries.is_empty() {
+    let _ = tx.send(Event::WatchlistsListed(summaries.clone())).await;
+    let wanted = selection.get();
+    let Some(target) = wanted
+        .as_deref()
+        .and_then(|id| summaries.iter().find(|s| s.id == id))
+        .or_else(|| summaries.first())
+    else {
         return;
-    }
-    match client.get_watchlist(&summaries[0].id).await {
+    };
+    match client.get_watchlist(&target.id).await {
         Ok(w) => {
             let symbols: Vec<String> = w.assets.iter().map(|a| a.symbol.clone()).collect();
             let _ = tx.send(Event::WatchlistUpdated(w)).await;
@@ -288,7 +303,7 @@ mod tests {
         // Use live config so the watchlist API call is made (paper mode skips it).
         let client = Arc::new(AlpacaClient::new(live_test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let mut events = vec![];
         while let Ok(e) = rx.try_recv() {
@@ -359,7 +374,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(events
@@ -405,7 +420,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(!events
@@ -422,7 +437,14 @@ mod tests {
         let notify = Arc::new(Notify::new());
 
         let cancel_clone = cancel.clone();
-        let handle = tokio::spawn(run(tx, cancel_clone, client, notify, AppPrefs::default()));
+        let handle = tokio::spawn(run(
+            tx,
+            cancel_clone,
+            client,
+            notify,
+            AppPrefs::default(),
+            WatchlistSelection::default(),
+        ));
 
         // Cancel immediately and wait — should not hang
         cancel.cancel();
@@ -439,7 +461,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         let history_event = events
@@ -506,7 +528,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(err_server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(
@@ -569,7 +591,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(
@@ -631,7 +653,7 @@ mod tests {
         // Use live config so the watchlist API call is actually made.
         let client = Arc::new(AlpacaClient::new(live_test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_watchlist(&client, &tx).await;
+        poll_watchlist(&client, &tx, &WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
 
@@ -666,7 +688,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_watchlist(&client, &tx).await;
+        poll_watchlist(&client, &tx, &WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
 
@@ -742,7 +764,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(
@@ -800,7 +822,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_once(tx, client).await;
+        poll_once(tx, client, WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(
@@ -825,7 +847,7 @@ mod tests {
         // Use live config so poll_watchlist actually calls the API.
         let client = Arc::new(AlpacaClient::new(live_test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_watchlist(&client, &tx).await;
+        poll_watchlist(&client, &tx, &WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(
@@ -850,7 +872,7 @@ mod tests {
         // Use live config so watchlist polling is attempted.
         let client = Arc::new(AlpacaClient::new(live_test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_watchlist(&client, &tx).await;
+        poll_watchlist(&client, &tx, &WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         // No WatchlistUpdated (returned early) and no error status.
@@ -895,7 +917,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(live_test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_watchlist(&client, &tx).await;
+        poll_watchlist(&client, &tx, &WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(
@@ -950,7 +972,7 @@ mod tests {
 
         let client = Arc::new(AlpacaClient::new(live_test_config(server.uri())));
         let (tx, mut rx) = mpsc::channel(32);
-        poll_watchlist(&client, &tx).await;
+        poll_watchlist(&client, &tx, &WatchlistSelection::default()).await;
 
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
 
@@ -973,5 +995,193 @@ mod tests {
             !events.iter().any(|e| matches!(e, Event::StatusMsg(_))),
             "snapshots error must not emit any StatusMsg; got: {events:?}"
         );
+    }
+
+    // ── multiple watchlists ──────────────────────────────────────────────────
+
+    async fn mount_two_lists(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/watchlists"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": "wl-a", "name": "Alpha"},
+                {"id": "wl-b", "name": "Beta"}
+            ])))
+            .mount(server)
+            .await;
+        for (id, name) in [("wl-a", "Alpha"), ("wl-b", "Beta")] {
+            Mock::given(method("GET"))
+                .and(path(format!("/watchlists/{id}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"id": id, "name": name, "assets": []})),
+                )
+                .mount(server)
+                .await;
+        }
+    }
+
+    /// Run one watchlist poll and return the events plus the paths requested.
+    async fn poll_with(
+        server: &MockServer,
+        selection: &WatchlistSelection,
+    ) -> (Vec<Event>, Vec<String>) {
+        let client = AlpacaClient::new(live_test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(32);
+        poll_watchlist(&client, &tx, selection).await;
+        let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let paths = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.url.path().to_string())
+            .collect();
+        (events, paths)
+    }
+
+    fn updated_id(events: &[Event]) -> Option<String> {
+        events.iter().find_map(|e| match e {
+            Event::WatchlistUpdated(w) => Some(w.id.clone()),
+            _ => None,
+        })
+    }
+
+    fn listed_ids(events: &[Event]) -> Option<Vec<String>> {
+        events.iter().rev().find_map(|e| match e {
+            Event::WatchlistsListed(l) => Some(l.iter().map(|s| s.id.clone()).collect()),
+            _ => None,
+        })
+    }
+
+    #[tokio::test]
+    async fn poll_watchlist_fetches_the_selected_list_and_reports_all_lists() {
+        let server = MockServer::start().await;
+        mount_two_lists(&server).await;
+        let selection = WatchlistSelection::default();
+        selection.set(Some("wl-b".into()));
+
+        let (events, paths) = poll_with(&server, &selection).await;
+
+        assert_eq!(
+            listed_ids(&events),
+            Some(vec!["wl-a".into(), "wl-b".into()])
+        );
+        assert_eq!(updated_id(&events), Some("wl-b".into()));
+        assert!(paths.contains(&"/watchlists/wl-b".to_string()));
+        assert!(
+            !paths.contains(&"/watchlists/wl-a".to_string()),
+            "only the selected list is fetched; got: {paths:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_watchlist_without_a_selection_uses_the_first_list() {
+        let server = MockServer::start().await;
+        mount_two_lists(&server).await;
+        let (events, _) = poll_with(&server, &WatchlistSelection::default()).await;
+        assert_eq!(updated_id(&events), Some("wl-a".into()));
+    }
+
+    #[tokio::test]
+    async fn poll_watchlist_falls_back_to_the_first_list_when_the_selection_is_gone() {
+        let server = MockServer::start().await;
+        mount_two_lists(&server).await;
+        let selection = WatchlistSelection::default();
+        selection.set(Some("deleted-list".into()));
+
+        let (events, paths) = poll_with(&server, &selection).await;
+
+        assert_eq!(updated_id(&events), Some("wl-a".into()));
+        assert!(!paths.iter().any(|p| p.contains("deleted-list")));
+    }
+
+    #[tokio::test]
+    async fn poll_watchlist_with_a_single_list_reports_it_and_fetches_it() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/watchlists"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!([{"id": "only", "name": "Only"}])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/watchlists/only"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": "only", "name": "Only", "assets": []})),
+            )
+            .mount(&server)
+            .await;
+
+        let (events, _) = poll_with(&server, &WatchlistSelection::default()).await;
+
+        assert_eq!(listed_ids(&events), Some(vec!["only".into()]));
+        assert_eq!(updated_id(&events), Some("only".into()));
+    }
+
+    #[tokio::test]
+    async fn poll_watchlist_with_no_lists_reports_an_empty_list_and_fetches_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/watchlists"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        let selection = WatchlistSelection::default();
+        selection.set(Some("wl-a".into()));
+
+        let (events, paths) = poll_with(&server, &selection).await;
+
+        assert_eq!(listed_ids(&events), Some(vec![]));
+        assert_eq!(updated_id(&events), None);
+        assert_eq!(paths, vec!["/watchlists".to_string()]);
+    }
+
+    /// Wait (up to 5 s) for an event satisfying `want`; panics if none arrives.
+    async fn wait_for(rx: &mut mpsc::Receiver<Event>, want: impl Fn(&Event) -> bool) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let event = rx.recv().await.expect("channel closed before the event");
+                if want(&event) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for the expected event");
+    }
+
+    #[tokio::test]
+    async fn run_polls_on_start_and_again_when_a_refresh_is_requested() {
+        let server = MockServer::start().await;
+        mount_all(&server).await;
+        let client = Arc::new(AlpacaClient::new(test_config(server.uri())));
+        let (tx, mut rx) = mpsc::channel(256);
+        let cancel = CancellationToken::new();
+        let notify = Arc::new(Notify::new());
+
+        let handle = tokio::spawn(run(
+            tx,
+            cancel.clone(),
+            client,
+            notify.clone(),
+            AppPrefs::default(),
+            WatchlistSelection::default(),
+        ));
+
+        // The first interval tick polls straight away.
+        wait_for(&mut rx, |e| matches!(e, Event::ClockUpdated(_))).await;
+
+        // A refresh request polls again and then clears the status line.
+        notify.notify_one();
+        wait_for(
+            &mut rx,
+            |e| matches!(e, Event::StatusMsg(m) if m.is_empty()),
+        )
+        .await;
+
+        cancel.cancel();
+        handle.await.unwrap();
     }
 }

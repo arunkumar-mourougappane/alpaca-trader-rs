@@ -93,6 +93,11 @@ pub struct AppSection {
     /// Log line format: `"text"` (default) | `"json"`. Overridden by `--log-format`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_format: Option<String>,
+    /// Id of the watchlist last selected with `[` / `]`. Written by the app so
+    /// the same list is shown next time; falls back to the first list when it
+    /// no longer exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_watchlist_id: Option<String>,
 }
 
 impl Default for AppSection {
@@ -103,6 +108,7 @@ impl Default for AppSection {
             log_file: None,
             log_level: None,
             log_format: None,
+            last_watchlist_id: None,
         }
     }
 }
@@ -393,6 +399,13 @@ impl AppPrefs {
             .map(|v| format!("log_format = {}", toml_string(v)))
             .unwrap_or_else(|| "# log_format = \"json\"".into());
 
+        let last_watchlist = self
+            .app
+            .last_watchlist_id
+            .as_deref()
+            .map(|v| format!("last_watchlist_id = {}", toml_string(v)))
+            .unwrap_or_else(|| "# last_watchlist_id = \"\"".into());
+
         let csv_dir = self
             .export
             .csv_snapshot_dir
@@ -419,6 +432,9 @@ refresh_interval_ms = {refresh_ms}
 {log_level}
 # Log format: "text" | "json". Overridden by --log-format.
 {log_format}
+# The watchlist last selected with [ and ]. Written by the app; remove to start
+# on your first watchlist.
+{last_watchlist}
 
 [ui]
 # Colour theme. Accepted values: "default" | "dark" | "high-contrast"
@@ -471,6 +487,7 @@ csv_snapshot_on_exit = {csv_on_exit}
             log_file = log_file,
             log_level = log_level,
             log_format = log_format,
+            last_watchlist = last_watchlist,
             csv_on_exit = self.export.csv_snapshot_on_exit,
             csv_dir = csv_dir,
             theme = self.ui.theme,
@@ -970,5 +987,24 @@ chart_marker = "dot"
             back.export.csv_snapshot_dir,
             Some(r"C:\snapshots\at".into())
         );
+    }
+
+    // ── last_watchlist_id ────────────────────────────────────────────────────
+
+    #[test]
+    fn last_watchlist_id_defaults_to_none_and_parses() {
+        assert_eq!(AppPrefs::default().app.last_watchlist_id, None);
+        let prefs: AppPrefs = toml::from_str("[app]\nlast_watchlist_id = \"abc-123\"\n").unwrap();
+        assert_eq!(prefs.app.last_watchlist_id.as_deref(), Some("abc-123"));
+    }
+
+    #[test]
+    fn last_watchlist_id_is_written_by_the_template_so_saving_keeps_it() {
+        let mut prefs = AppPrefs::default();
+        assert!(prefs.to_toml_string().contains("# last_watchlist_id = "));
+
+        prefs.app.last_watchlist_id = Some("abc-123".into());
+        let back: AppPrefs = toml::from_str(&prefs.to_toml_string()).unwrap();
+        assert_eq!(back.app.last_watchlist_id.as_deref(), Some("abc-123"));
     }
 }

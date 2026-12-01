@@ -42,6 +42,14 @@ pub fn update(app: &mut App, event: Event) {
             }
         }
         Event::ClockUpdated(c) => app.clock = Some(c),
+        Event::WatchlistsListed(lists) => app.set_watchlists(lists),
+        // An update for a list other than the active one is a poll that was
+        // already in flight when the user cycled away; drop it.
+        Event::WatchlistUpdated(w)
+            if app
+                .active_watchlist_id
+                .as_deref()
+                .is_some_and(|active| active != w.id) => {}
         Event::WatchlistUpdated(w) => {
             // Push new symbol list to the market stream for resubscription
             let symbols: Vec<String> = w.assets.iter().map(|a| a.symbol.clone()).collect();
@@ -4920,5 +4928,130 @@ mod tests {
         update(&mut app, key(KeyCode::Char('X')));
 
         assert!(snapshot_files(tmp.path()).is_empty());
+    }
+
+    // ── multiple watchlists: [ / ] ───────────────────────────────────────────
+
+    fn list_summary(id: &str, name: &str) -> crate::types::WatchlistSummary {
+        crate::types::WatchlistSummary {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn watchlist_with_id(id: &str, symbols: &[&str]) -> crate::types::Watchlist {
+        let mut wl = make_watchlist(symbols);
+        wl.id = id.into();
+        wl
+    }
+
+    fn app_on_watchlist_tab(lists: &[(&str, &str)]) -> App {
+        let mut app = make_test_app();
+        app.active_tab = Tab::Watchlist;
+        update(
+            &mut app,
+            Event::WatchlistsListed(lists.iter().map(|(i, n)| list_summary(i, n)).collect()),
+        );
+        app
+    }
+
+    #[test]
+    fn watchlists_listed_event_records_the_lists_and_activates_the_first() {
+        let app = app_on_watchlist_tab(&[("a", "Alpha"), ("b", "Beta")]);
+        assert_eq!(app.watchlists.len(), 2);
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn right_bracket_shows_the_next_watchlist_and_left_bracket_the_previous() {
+        let mut app = app_on_watchlist_tab(&[("a", "Alpha"), ("b", "Beta"), ("c", "Gamma")]);
+        update(&mut app, key(KeyCode::Char(']')));
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("b"));
+        update(&mut app, key(KeyCode::Char('[')));
+        update(&mut app, key(KeyCode::Char('[')));
+        assert_eq!(
+            app.active_watchlist_id.as_deref(),
+            Some("c"),
+            "wraps backwards"
+        );
+    }
+
+    #[test]
+    fn bracket_keys_do_nothing_outside_the_watchlist_tab() {
+        let mut app = app_on_watchlist_tab(&[("a", "Alpha"), ("b", "Beta")]);
+        app.active_tab = Tab::Positions;
+        update(&mut app, key(KeyCode::Char(']')));
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn bracket_keys_with_a_single_list_leave_the_view_alone() {
+        let mut app = app_on_watchlist_tab(&[("only", "Only")]);
+        update(
+            &mut app,
+            Event::WatchlistUpdated(watchlist_with_id("only", &["AAPL"])),
+        );
+        update(&mut app, key(KeyCode::Char(']')));
+        update(&mut app, key(KeyCode::Char('[')));
+        assert!(
+            app.watchlist.is_some(),
+            "single list behaves exactly as before"
+        );
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("only"));
+    }
+
+    #[test]
+    fn an_update_for_the_active_list_is_shown_and_pushes_its_symbols_to_the_stream() {
+        let (command_tx, _crx) = tokio::sync::mpsc::channel(1);
+        let (symbol_tx, symbol_rx) = tokio::sync::watch::channel(vec![]);
+        let mut app = make_test_app();
+        app.symbol_tx = symbol_tx;
+        app.command_tx = command_tx;
+        update(
+            &mut app,
+            Event::WatchlistsListed(vec![list_summary("a", "Alpha"), list_summary("b", "Beta")]),
+        );
+
+        update(&mut app, key(KeyCode::Char('2')));
+        app.cycle_watchlist(1);
+        update(
+            &mut app,
+            Event::WatchlistUpdated(watchlist_with_id("b", &["TSLA", "NVDA"])),
+        );
+
+        assert_eq!(app.watchlist.as_ref().map(|w| w.id.as_str()), Some("b"));
+        assert_eq!(app.watchlist_state.selected(), Some(0));
+        assert_eq!(*symbol_rx.borrow(), vec!["TSLA", "NVDA"]);
+    }
+
+    #[test]
+    fn a_stale_update_for_the_list_just_left_is_ignored() {
+        let (symbol_tx, symbol_rx) = tokio::sync::watch::channel(vec!["KEEP".to_string()]);
+        let mut app = app_on_watchlist_tab(&[("a", "Alpha"), ("b", "Beta")]);
+        app.symbol_tx = symbol_tx;
+
+        // The user cycles to "b" while a poll for "a" is still in flight.
+        update(&mut app, key(KeyCode::Char(']')));
+        update(
+            &mut app,
+            Event::WatchlistUpdated(watchlist_with_id("a", &["AAPL"])),
+        );
+
+        assert!(app.watchlist.is_none(), "the old list must not reappear");
+        assert_eq!(
+            *symbol_rx.borrow(),
+            vec!["KEEP"],
+            "stream subscription untouched"
+        );
+    }
+
+    #[test]
+    fn the_first_update_is_accepted_before_any_list_is_known() {
+        let mut app = make_test_app();
+        update(
+            &mut app,
+            Event::WatchlistUpdated(watchlist_with_id("anything", &["AAPL"])),
+        );
+        assert!(app.watchlist.is_some());
     }
 }

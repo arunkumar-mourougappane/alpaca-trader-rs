@@ -111,7 +111,7 @@ mod input;
 mod ui;
 mod update;
 
-use app::App;
+use app::{App, WatchlistSelection};
 use update::update;
 
 #[tokio::main]
@@ -260,6 +260,7 @@ async fn main() -> anyhow::Result<()> {
         &refresh_notify,
         command_rx,
         symbol_rx,
+        app.watchlist_selection.clone(),
     );
 
     tracing::info!("all tasks spawned, entering main loop");
@@ -367,6 +368,7 @@ fn spawn_session(
     refresh_notify: &Arc<Notify>,
     command_rx: mpsc::Receiver<alpaca_trader_rs::commands::Command>,
     symbol_rx: watch::Receiver<Vec<String>>,
+    watchlist_selection: WatchlistSelection,
 ) -> CancellationToken {
     let session = root_cancel.child_token();
     let (stx, mut srx) = mpsc::channel::<Event>(256);
@@ -398,6 +400,7 @@ fn spawn_session(
         client.clone(),
         refresh_notify.clone(),
         prefs.clone(),
+        watchlist_selection.clone(),
     ));
 
     // Command execution task (order submit, cancel, watchlist mutations)
@@ -427,7 +430,7 @@ fn spawn_session(
     ));
 
     // Initial data load before first render
-    tokio::spawn(handlers::rest::poll_once(stx, client));
+    tokio::spawn(handlers::rest::poll_once(stx, client, watchlist_selection));
 
     session
 }
@@ -500,6 +503,7 @@ fn switch_account(
         refresh_notify,
         command_rx,
         symbol_rx,
+        app.watchlist_selection.clone(),
     );
 
     for ev in keep {

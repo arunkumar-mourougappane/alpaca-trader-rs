@@ -1,9 +1,28 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use ratatui::layout::Rect;
+
+/// The watchlist the user has selected, shared with the REST poller.
+///
+/// The poller runs in its own task, so it reads the selection from here at the
+/// start of every poll. `None` means "no preference": the first list is used.
+#[derive(Debug, Clone, Default)]
+pub struct WatchlistSelection(Arc<Mutex<Option<String>>>);
+
+impl WatchlistSelection {
+    /// The selected watchlist id, if any.
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Select the watchlist with this id (or none).
+    pub fn set(&self, id: Option<String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = id;
+    }
+}
 
 /// Maximum number of status messages held in the queue at once.
 const STATUS_QUEUE_CAP: usize = 5;
@@ -145,6 +164,7 @@ use crate::config::{AlpacaConfig, AlpacaEnv};
 use crate::prefs::AppPrefs;
 use crate::types::{
     AccountInfo, MarketClock, NewsArticle, Order, Position, PriceAlert, Quote, Snapshot, Watchlist,
+    WatchlistSummary,
 };
 use crate::ui::theme::Theme;
 
@@ -898,6 +918,16 @@ pub struct App {
     /// Set to `true` when the paper trading endpoint signals that watchlists
     /// are unsupported. Drives a persistent informational message in the UI.
     pub watchlist_unavailable: bool,
+    /// Every watchlist on the account (id and name), as last reported by the poller.
+    pub watchlists: Vec<WatchlistSummary>,
+    /// Id of the watchlist being shown. Updates for any other list are ignored,
+    /// so a poll still in flight cannot overwrite a list the user just left.
+    pub active_watchlist_id: Option<String>,
+    /// The active list, shared with the REST poller so it fetches the right one.
+    pub watchlist_selection: WatchlistSelection,
+    /// Where preference changes made by the app (the last watchlist) are saved.
+    /// `None` keeps them in memory only; always `None` under test.
+    pub prefs_path: Option<std::path::PathBuf>,
     pub snapshots: HashMap<String, Snapshot>,
     pub clock: Option<MarketClock>,
     pub equity_history: Vec<u64>,
@@ -1046,6 +1076,11 @@ impl App {
     ) -> Self {
         let current_theme = Theme::from_str(&prefs.ui.theme);
         let price_alerts = prefs.price_alerts.clone();
+        // Start on the list shown last time; the poller falls back to the first
+        // list if it no longer exists.
+        let last_watchlist_id = prefs.app.last_watchlist_id.clone();
+        let watchlist_selection = WatchlistSelection::default();
+        watchlist_selection.set(last_watchlist_id.clone());
         Self {
             config,
             prefs,
@@ -1059,6 +1094,10 @@ impl App {
             quotes: HashMap::new(),
             watchlist: None,
             watchlist_unavailable: false,
+            watchlists: Vec::new(),
+            active_watchlist_id: last_watchlist_id.clone(),
+            watchlist_selection,
+            prefs_path: (!cfg!(test)).then(AppPrefs::default_path).flatten(),
             snapshots: HashMap::new(),
             clock: None,
             equity_history: Vec::new(),
@@ -1100,6 +1139,78 @@ impl App {
             news_failed: HashSet::new(),
             news_selected: 0,
             price_alerts,
+        }
+    }
+
+    /// Position of the active watchlist in [`App::watchlists`].
+    pub fn active_watchlist_index(&self) -> Option<usize> {
+        let id = self.active_watchlist_id.as_deref()?;
+        self.watchlists.iter().position(|w| w.id == id)
+    }
+
+    /// Name of the active watchlist, when it is known.
+    pub fn active_watchlist_name(&self) -> Option<&str> {
+        self.active_watchlist_index()
+            .map(|i| self.watchlists[i].name.as_str())
+    }
+
+    /// Record the account's watchlists and make sure one of them is active.
+    ///
+    /// If the active list is gone (deleted elsewhere, or an id saved from
+    /// another account) the first list becomes active, matching what the poller
+    /// fetches. This does not change the saved preference: only the user's own
+    /// choice is remembered.
+    pub fn set_watchlists(&mut self, lists: Vec<WatchlistSummary>) {
+        self.watchlists = lists;
+        if self.active_watchlist_index().is_none() {
+            self.active_watchlist_id = self.watchlists.first().map(|w| w.id.clone());
+            self.watchlist_selection
+                .set(self.active_watchlist_id.clone());
+        }
+    }
+
+    /// Switch to the next (`delta = 1`) or previous (`delta = -1`) watchlist,
+    /// wrapping around, and fetch it straight away.
+    ///
+    /// With one list or none there is nothing to switch to, which is reported in
+    /// the status bar and changes nothing.
+    pub fn cycle_watchlist(&mut self, delta: isize) {
+        let count = self.watchlists.len();
+        if count < 2 {
+            self.push_transient_status(if count == 0 {
+                "No watchlists"
+            } else {
+                "Only one watchlist"
+            });
+            return;
+        }
+        let current = self.active_watchlist_index().unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(count as isize) as usize;
+        let target = self.watchlists[next].clone();
+
+        self.active_watchlist_id = Some(target.id.clone());
+        self.watchlist_selection.set(Some(target.id.clone()));
+        // Drop the old list so its symbols are not shown under the new name; the
+        // panel shows "Loading…" until the refresh below delivers the new one.
+        self.watchlist = None;
+        self.watchlist_state.select(None);
+        self.persist_last_watchlist(&target.id);
+        self.refresh_notify.notify_one();
+        self.push_transient_status(format!(
+            "Watchlist: {} ({}/{})",
+            target.name,
+            next + 1,
+            count
+        ));
+    }
+
+    /// Remember `id` as the watchlist to open next time.
+    fn persist_last_watchlist(&mut self, id: &str) {
+        self.prefs.app.last_watchlist_id = Some(id.to_string());
+        if let Some(path) = &self.prefs_path {
+            if let Err(e) = self.prefs.write_to(path) {
+                tracing::warn!(error = %e, "could not persist the selected watchlist");
+            }
         }
     }
 
@@ -2489,5 +2600,179 @@ mod tests {
 
         assert_eq!(app.current_theme, Theme::from_str("dark"));
         assert!(app.price_alerts.contains_key("AAPL"));
+    }
+
+    // ── multiple watchlists ──────────────────────────────────────────────────
+
+    fn summary(id: &str, name: &str) -> WatchlistSummary {
+        WatchlistSummary {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn app_with_lists(ids: &[&str]) -> App {
+        let mut app = make_test_app();
+        app.set_watchlists(ids.iter().map(|i| summary(i, &i.to_uppercase())).collect());
+        app
+    }
+
+    #[test]
+    fn selection_is_shared_between_clones() {
+        let a = WatchlistSelection::default();
+        let b = a.clone();
+        assert_eq!(a.get(), None);
+        a.set(Some("x".into()));
+        assert_eq!(b.get(), Some("x".into()));
+        b.set(None);
+        assert_eq!(a.get(), None);
+    }
+
+    #[test]
+    fn app_starts_on_the_saved_watchlist_and_tells_the_poller() {
+        let (command_tx, _rx) = mpsc::channel(1);
+        let (symbol_tx, _srx) = watch::channel(vec![]);
+        let mut prefs = AppPrefs::default();
+        prefs.app.last_watchlist_id = Some("saved".into());
+        let app = App::new(
+            make_test_app().config,
+            prefs,
+            Arc::new(Notify::new()),
+            command_tx,
+            symbol_tx,
+        );
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("saved"));
+        assert_eq!(app.watchlist_selection.get(), Some("saved".into()));
+    }
+
+    #[test]
+    fn app_never_writes_preferences_to_the_real_config_under_test() {
+        assert!(make_test_app().prefs_path.is_none());
+    }
+
+    #[test]
+    fn set_watchlists_activates_the_first_list_when_none_is_active() {
+        let app = app_with_lists(&["a", "b", "c"]);
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("a"));
+        assert_eq!(app.watchlist_selection.get(), Some("a".into()));
+        assert_eq!(app.active_watchlist_index(), Some(0));
+        assert_eq!(app.active_watchlist_name(), Some("A"));
+    }
+
+    #[test]
+    fn set_watchlists_keeps_the_active_list_when_it_still_exists() {
+        let mut app = app_with_lists(&["a", "b", "c"]);
+        app.active_watchlist_id = Some("c".into());
+        app.set_watchlists(vec![summary("b", "B"), summary("c", "C")]);
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("c"));
+        assert_eq!(app.active_watchlist_index(), Some(1));
+    }
+
+    #[test]
+    fn set_watchlists_falls_back_to_the_first_list_when_the_active_one_is_gone() {
+        let mut app = app_with_lists(&["a", "b"]);
+        app.active_watchlist_id = Some("b".into());
+        app.set_watchlists(vec![summary("x", "X"), summary("y", "Y")]);
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("x"));
+        assert_eq!(app.watchlist_selection.get(), Some("x".into()));
+        assert!(
+            app.prefs.app.last_watchlist_id.is_none(),
+            "only the user's own choice is remembered"
+        );
+    }
+
+    #[test]
+    fn set_watchlists_with_no_lists_clears_the_active_one() {
+        let mut app = app_with_lists(&["a"]);
+        app.set_watchlists(vec![]);
+        assert_eq!(app.active_watchlist_id, None);
+        assert_eq!(app.watchlist_selection.get(), None);
+        assert_eq!(app.active_watchlist_name(), None);
+    }
+
+    #[test]
+    fn cycling_forward_and_back_wraps_around() {
+        let mut app = app_with_lists(&["a", "b", "c"]);
+        app.cycle_watchlist(1);
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("b"));
+        app.cycle_watchlist(1);
+        app.cycle_watchlist(1);
+        assert_eq!(
+            app.active_watchlist_id.as_deref(),
+            Some("a"),
+            "wraps forward"
+        );
+        app.cycle_watchlist(-1);
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("c"), "wraps back");
+    }
+
+    #[test]
+    fn cycling_drops_the_old_list_and_points_the_poller_at_the_new_one() {
+        let mut app = app_with_lists(&["a", "b"]);
+        app.watchlist = Some(make_watchlist(&["AAPL"]));
+        app.watchlist_state.select(Some(0));
+
+        app.cycle_watchlist(1);
+
+        assert!(
+            app.watchlist.is_none(),
+            "old symbols must not show under the new list"
+        );
+        assert_eq!(app.watchlist_state.selected(), None);
+        assert_eq!(app.watchlist_selection.get(), Some("b".into()));
+        assert_eq!(app.current_status_text(), "Watchlist: B (2/2)");
+    }
+
+    #[tokio::test]
+    async fn cycling_asks_for_an_immediate_refresh() {
+        let mut app = app_with_lists(&["a", "b"]);
+        app.cycle_watchlist(1);
+        let woke = tokio::time::timeout(Duration::from_millis(200), app.refresh_notify.notified())
+            .await
+            .is_ok();
+        assert!(woke, "cycling should notify the poller");
+    }
+
+    #[test]
+    fn cycling_with_one_or_no_list_changes_nothing_and_says_so() {
+        let mut app = app_with_lists(&["only"]);
+        app.watchlist = Some(make_watchlist(&["AAPL"]));
+        app.cycle_watchlist(1);
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("only"));
+        assert!(app.watchlist.is_some(), "the displayed list is kept");
+        assert_eq!(app.current_status_text(), "Only one watchlist");
+
+        let mut empty = make_test_app();
+        empty.cycle_watchlist(-1);
+        assert_eq!(empty.active_watchlist_id, None);
+        assert_eq!(empty.current_status_text(), "No watchlists");
+    }
+
+    #[test]
+    fn cycling_remembers_the_list_in_the_preferences_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let mut app = app_with_lists(&["a", "b"]);
+        app.prefs_path = Some(path.clone());
+
+        app.cycle_watchlist(1);
+
+        assert_eq!(app.prefs.app.last_watchlist_id.as_deref(), Some("b"));
+        let saved = AppPrefs::load_quiet_from(&path);
+        assert_eq!(saved.app.last_watchlist_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn cycling_still_works_when_the_preferences_cannot_be_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("file");
+        std::fs::write(&blocker, "").unwrap();
+        let mut app = app_with_lists(&["a", "b"]);
+        // The parent "directory" is a file, so the save fails.
+        app.prefs_path = Some(blocker.join("config.toml"));
+
+        app.cycle_watchlist(1);
+
+        assert_eq!(app.active_watchlist_id.as_deref(), Some("b"));
     }
 }

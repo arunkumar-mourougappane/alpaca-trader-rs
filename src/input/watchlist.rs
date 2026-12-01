@@ -87,6 +87,9 @@ pub(crate) fn handle_watchlist_key(app: &mut App, key: crossterm::event::KeyEven
                 });
             }
         }
+        // '[' / ']' — show the previous / next watchlist.
+        KeyCode::Char('[') => app.cycle_watchlist(-1),
+        KeyCode::Char(']') => app.cycle_watchlist(1),
         // 'I' (uppercase) — bulk-import symbols from pasted or typed text.
         KeyCode::Char('I') => match &app.watchlist {
             Some(wl) => {

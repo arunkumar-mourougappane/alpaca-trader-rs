@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use crate::types::{
     AccountInfo, MarketClock, NewsArticle, Order, Position, Quote, Snapshot, Watchlist,
+    WatchlistSummary,
 };
 use crossterm::event::{KeyEvent, MouseEvent};
 
@@ -39,6 +40,10 @@ pub enum Event {
     ClockUpdated(MarketClock),
     /// Updated watchlist (after an add/remove command or periodic poll).
     WatchlistUpdated(Watchlist),
+    /// The account's watchlists (id and name), in the order Alpaca returns them.
+    ///
+    /// Sent on every poll so `[` / `]` can cycle between them.
+    WatchlistsListed(Vec<WatchlistSummary>),
     /// Latest NBBO quote received from the market data WebSocket.
     MarketQuote(Quote),
     /// Order update received from the account WebSocket stream.
