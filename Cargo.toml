@@ -33,9 +33,13 @@ path = "src/lib.rs"
 [dependencies]
 # Library
 tokio             = { version = "1",    features = ["full"] }
-reqwest           = { version = "0.13", features = ["json", "query", "socks"] }
+# TLS is rustls for both REST and the WebSocket streams, so there is no OpenSSL.
+# reqwest drops `charset` (Alpaca returns UTF-8 JSON) and `system-proxy` (macOS /
+# Windows OS-level proxy detection). HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY
+# and the proxy saved in preferences still apply.
+reqwest           = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "query", "socks"] }
 hyper-util        = { version = "0.1",  default-features = false, features = ["client-proxy"] }
-tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 serde             = { version = "1",    features = ["derive"] }
 serde_json        = "1"
 toml              = "1.1"
