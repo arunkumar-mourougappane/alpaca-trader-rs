@@ -16,8 +16,8 @@ The library exports `client`, `config`, `types`, `events`, `stream`, `commands`,
 | Layer | Crate | Version | Scope | Purpose |
 |---|---|---|---|---|
 | Async runtime | `tokio` | 1.x | Library + App | Async tasks, timers, channels, `select!` |
-| HTTP client | `reqwest` | 0.13 | Library | All Alpaca REST calls |
-| WebSocket | `tokio-tungstenite` | 0.29 | Library | Market data and account streams |
+| HTTP client | `reqwest` | 0.13 | Library | All Alpaca REST calls (rustls; no `charset` or `system-proxy`) |
+| WebSocket | `tokio-tungstenite` | 0.30 | Library | Market data and account streams (rustls with the OS root certificates; no OpenSSL) |
 | Serialization | `serde` + `serde_json` | 1 | Library | JSON encode/decode |
 | Config | `dotenvy` | 0.15 | Library + App | `.env` loading |
 | Date/time | `chrono` | 0.4 | Library + App | Timestamps, date formatting |
