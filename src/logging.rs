@@ -167,7 +167,7 @@ impl LogSettings {
 }
 
 /// Expand a leading `~` to `home` (shells do this for flags, not for config values).
-fn expand_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
+pub(crate) fn expand_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
     match (path.strip_prefix("~"), home) {
         (Ok(rest), Some(home)) => home.join(rest),
         _ => path.to_path_buf(),

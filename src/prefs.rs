@@ -205,6 +205,20 @@ impl Default for SafetySection {
     }
 }
 
+/// CSV snapshot export settings (`[export]` section).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ExportSection {
+    /// Write a positions snapshot when the app quits. The `X` key on the
+    /// Positions tab writes one on demand regardless of this setting.
+    pub csv_snapshot_on_exit: bool,
+    /// Directory snapshots are written to; a leading `~` is expanded. When
+    /// unset, the platform data directory is used
+    /// (`~/.local/share/alpaca-trader/snapshots` on Linux).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csv_snapshot_dir: Option<std::path::PathBuf>,
+}
+
 /// HTTP/SOCKS proxy settings.
 ///
 /// Leave all fields unset to use the `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`
@@ -243,6 +257,8 @@ pub struct AppPrefs {
     pub safety: SafetySection,
     /// Proxy settings (`[proxy]` section).
     pub proxy: ProxySection,
+    /// CSV snapshot export settings (`[export]` section).
+    pub export: ExportSection,
     /// Price alerts per symbol (`[price_alerts]` section).
     #[serde(default)]
     pub price_alerts: HashMap<String, crate::types::PriceAlert>,
@@ -377,6 +393,13 @@ impl AppPrefs {
             .map(|v| format!("log_format = {}", toml_string(v)))
             .unwrap_or_else(|| "# log_format = \"json\"".into());
 
+        let csv_dir = self
+            .export
+            .csv_snapshot_dir
+            .as_deref()
+            .map(|v| format!("csv_snapshot_dir = {}", toml_string(&v.to_string_lossy())))
+            .unwrap_or_else(|| "# csv_snapshot_dir = \"~/trading/logs\"".into());
+
         let mut toml_str = format!(
             r#"# alpaca-trader configuration
 # Generated automatically on first launch. Edit and restart to apply changes.
@@ -429,6 +452,14 @@ status_message_ttl_ms      = {status_ttl}
 # Require user confirmation before removing a symbol from the watchlist.
 confirm_watchlist_remove = {confirm_remove}
 
+[export]
+# Write a CSV snapshot of your positions when the app quits. (Press X on the
+# Positions tab to write one at any time.)
+csv_snapshot_on_exit = {csv_on_exit}
+# Where snapshots go. A leading ~ is expanded. Default: the platform data
+# directory (~/.local/share/alpaca-trader/snapshots on Linux).
+{csv_dir}
+
 [proxy]
 # Leave commented to use HTTP_PROXY / HTTPS_PROXY environment variables
 {proxy_http}
@@ -440,6 +471,8 @@ confirm_watchlist_remove = {confirm_remove}
             log_file = log_file,
             log_level = log_level,
             log_format = log_format,
+            csv_on_exit = self.export.csv_snapshot_on_exit,
+            csv_dir = csv_dir,
             theme = self.ui.theme,
             show_account = self.ui.show_account_panel,
             show_watchlist = self.ui.show_watchlist,
@@ -892,5 +925,50 @@ chart_marker = "dot"
         assert_eq!(back.app.log_file, Some(r"C:\logs\at.log".into()));
         assert_eq!(back.app.log_level.as_deref(), Some("debug"));
         assert_eq!(back.app.log_format.as_deref(), Some("json"));
+    }
+
+    // ── [export] ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn export_defaults_to_off_with_no_directory() {
+        let e = AppPrefs::default().export;
+        assert!(!e.csv_snapshot_on_exit);
+        assert_eq!(e.csv_snapshot_dir, None);
+    }
+
+    #[test]
+    fn export_section_parses_from_toml() {
+        let prefs: AppPrefs = toml::from_str(
+            "[export]\ncsv_snapshot_on_exit = true\ncsv_snapshot_dir = \"~/trading/logs\"\n",
+        )
+        .unwrap();
+        assert!(prefs.export.csv_snapshot_on_exit);
+        assert_eq!(
+            prefs.export.csv_snapshot_dir,
+            Some(std::path::PathBuf::from("~/trading/logs"))
+        );
+    }
+
+    #[test]
+    fn default_config_lists_the_export_keys_and_round_trips() {
+        let text = AppPrefs::default().to_toml_string();
+        assert!(text.contains("[export]"), "got: {text}");
+        assert!(text.contains("csv_snapshot_on_exit = false"), "got: {text}");
+        assert!(text.contains("# csv_snapshot_dir = "), "got: {text}");
+        let back: AppPrefs = toml::from_str(&text).unwrap();
+        assert_eq!(back.export, ExportSection::default());
+    }
+
+    #[test]
+    fn export_settings_are_kept_when_preferences_are_saved() {
+        let mut prefs = AppPrefs::default();
+        prefs.export.csv_snapshot_on_exit = true;
+        prefs.export.csv_snapshot_dir = Some(r"C:\snapshots\at".into());
+        let back: AppPrefs = toml::from_str(&prefs.to_toml_string()).unwrap();
+        assert!(back.export.csv_snapshot_on_exit);
+        assert_eq!(
+            back.export.csv_snapshot_dir,
+            Some(r"C:\snapshots\at".into())
+        );
     }
 }

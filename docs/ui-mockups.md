@@ -256,6 +256,7 @@ Triggered by `?` from any context.
 ║  Shift-C  Clear all price alerts         ║
 ║  r    Force refresh                      ║
 ║  s/S  Cycle / toggle sort column/dir     ║
+║  X    Export positions to CSV            ║
 ║  f    Filter orders by symbol            ║
 ║  p    Toggle equity range (1D/1W/1M/YTD) ║
 ║  Ctrl-F / /  Global symbol search        ║
@@ -380,6 +381,7 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | `o` | Open Order Entry pre-filled: selected symbol + SELL |
 | `s` | Cycle sort column (Symbol → Qty → Avg Cost → Cur Price → Mkt Value → P&L → None) |
 | `S` | Toggle sort direction (Asc ↔ Desc) |
+| `X` | Export the positions to a timestamped CSV file (see [CSV snapshots](cli.md#csv-snapshots)) |
 | `Enter` | Open Position Detail modal for selected row (intraday chart + P&L) |
 
 ### Account Panel
