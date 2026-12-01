@@ -39,8 +39,10 @@ fn rest_requests_use_the_http_proxy_environment_variable_when_none_is_saved() {
         proxy
     });
 
+    // Clear every variant first and set HTTP_PROXY last. Windows environment
+    // variable names are case-insensitive, so clearing `http_proxy` after setting
+    // `HTTP_PROXY` would remove the one we just set.
     let env = [
-        ("HTTP_PROXY", Some(proxy.uri())),
         ("http_proxy", None),
         ("HTTPS_PROXY", None),
         ("https_proxy", None),
@@ -48,6 +50,7 @@ fn rest_requests_use_the_http_proxy_environment_variable_when_none_is_saved() {
         ("all_proxy", None),
         ("NO_PROXY", None),
         ("no_proxy", None),
+        ("HTTP_PROXY", Some(proxy.uri())),
     ];
     temp_env::with_vars(env, || {
         rt.block_on(async {
