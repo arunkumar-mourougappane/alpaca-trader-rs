@@ -21,10 +21,9 @@ use crate::prefs::AppPrefs;
 use crate::proxy::{connect_ws, ProxyRules};
 use crate::types::Quote;
 
-const DATA_URL: &str = "wss://stream.data.alpaca.markets/v2/iex";
-
-/// Connects to the Alpaca market data WebSocket (IEX free tier), subscribes to
-/// quotes for the given symbols, and emits `Event::MarketQuote` on every tick.
+/// Connects to the Alpaca market data WebSocket for the feed in
+/// `config.data_feed` (IEX, SIP or crypto), subscribes to quotes for the given
+/// symbols, and emits `Event::MarketQuote` on every tick.
 ///
 /// Reconnects automatically with exponential backoff. Symbol subscriptions are
 /// updated whenever a new list arrives on `symbol_rx`.
@@ -35,7 +34,8 @@ pub async fn run(
     symbol_rx: watch::Receiver<Vec<String>>,
     prefs: AppPrefs,
 ) {
-    run_inner(tx, cancel, config, symbol_rx, DATA_URL, prefs).await
+    let url = config.data_feed.stream_url();
+    run_inner(tx, cancel, config, symbol_rx, url, prefs).await
 }
 
 async fn run_inner(
@@ -351,6 +351,7 @@ mod integration {
             secret: "test-secret".to_string(),
             env: AlpacaEnv::Paper,
             dry_run: false,
+            data_feed: Default::default(),
         }
     }
 

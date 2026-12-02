@@ -16,6 +16,7 @@ fn test_config(base_url: String) -> AlpacaConfig {
         secret: "secret000".into(),
         env: AlpacaEnv::Paper,
         dry_run: false,
+        data_feed: Default::default(),
     }
 }
 
@@ -79,6 +80,7 @@ fn bad_key_config(base_url: String, key: &str) -> AlpacaConfig {
         secret: "good-secret".into(),
         env: AlpacaEnv::Paper,
         dry_run: false,
+        data_feed: Default::default(),
     }
 }
 
@@ -89,6 +91,7 @@ fn bad_secret_config(base_url: String, secret: &str) -> AlpacaConfig {
         secret: secret.into(),
         env: AlpacaEnv::Paper,
         dry_run: false,
+        data_feed: Default::default(),
     }
 }
 
@@ -549,6 +552,7 @@ async fn is_paper_returns_true_for_paper_env() {
         secret: "s".into(),
         env: AlpacaEnv::Paper,
         dry_run: false,
+        data_feed: Default::default(),
     });
     assert!(client.is_paper());
 }
@@ -561,6 +565,7 @@ async fn is_paper_returns_false_for_live_env() {
         secret: "s".into(),
         env: AlpacaEnv::Live,
         dry_run: false,
+        data_feed: Default::default(),
     });
     assert!(!client.is_paper());
 }
@@ -575,6 +580,7 @@ async fn is_dry_run_returns_true_when_set() {
         secret: "s".into(),
         env: AlpacaEnv::Paper,
         dry_run: true,
+        data_feed: Default::default(),
     });
     assert!(client.is_dry_run());
 }
@@ -587,6 +593,7 @@ async fn is_dry_run_returns_false_by_default() {
         secret: "s".into(),
         env: AlpacaEnv::Paper,
         dry_run: false,
+        data_feed: Default::default(),
     });
     assert!(!client.is_dry_run());
 }
@@ -599,6 +606,7 @@ fn with_dry_run_builder_sets_flag() {
         secret: "s".into(),
         env: AlpacaEnv::Paper,
         dry_run: false,
+        data_feed: Default::default(),
     }
     .with_dry_run(true);
     assert!(config.dry_run, "with_dry_run(true) should set dry_run");
@@ -612,6 +620,7 @@ fn with_dry_run_builder_can_unset_flag() {
         secret: "s".into(),
         env: AlpacaEnv::Paper,
         dry_run: true,
+        data_feed: Default::default(),
     }
     .with_dry_run(false);
     assert!(!config.dry_run, "with_dry_run(false) should clear dry_run");

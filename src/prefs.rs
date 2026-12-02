@@ -18,6 +18,8 @@ use std::time::Duration;
 use ratatui::symbols;
 use serde::{Deserialize, Serialize};
 
+use crate::config::DataFeed;
+
 // ── Chart marker ──────────────────────────────────────────────────────────────
 
 /// Chart dataset marker style.
@@ -161,6 +163,10 @@ pub struct StreamSection {
     /// Base backoff delay in milliseconds; doubles on each failed attempt up
     /// to 30 seconds.
     pub reconnect_backoff_base_ms: u64,
+    /// Market-data feed for the stream and stock data REST calls. Accepted
+    /// values: `"iex"` (free) | `"sip"` (needs a subscription) | `"crypto"`.
+    /// Takes effect the next time the app starts or the account is switched.
+    pub data_feed: DataFeed,
 }
 
 impl Default for StreamSection {
@@ -168,6 +174,7 @@ impl Default for StreamSection {
         Self {
             reconnect_max_attempts: 0,
             reconnect_backoff_base_ms: 1000,
+            data_feed: DataFeed::default(),
         }
     }
 }
@@ -455,6 +462,9 @@ chart_marker = "{chart_marker}"
 # WebSocket reconnection tuning.
 reconnect_max_attempts    = {reconnect_max}
 reconnect_backoff_base_ms = {reconnect_base}
+# Market-data feed: "iex" (free) | "sip" (needs a subscription) | "crypto".
+# Applies on the next start or account switch.
+data_feed                 = "{data_feed}"
 
 [notifications]
 # Toggle desktop notification popups for order execution fills.
@@ -499,6 +509,7 @@ csv_snapshot_on_exit = {csv_on_exit}
             chart_marker = self.ui.chart_marker.as_str(),
             reconnect_max = self.stream.reconnect_max_attempts,
             reconnect_base = self.stream.reconnect_backoff_base_ms,
+            data_feed = self.stream.data_feed.as_str(),
             fill_enabled = self.notifications.fill_notifications_enabled,
             fill_ttl = self.notifications.fill_notification_ttl_ms,
             status_ttl = self.notifications.status_message_ttl_ms,
@@ -1006,5 +1017,53 @@ chart_marker = "dot"
         prefs.app.last_watchlist_id = Some("abc-123".into());
         let back: AppPrefs = toml::from_str(&prefs.to_toml_string()).unwrap();
         assert_eq!(back.app.last_watchlist_id.as_deref(), Some("abc-123"));
+    }
+
+    // ── data feed ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn the_default_data_feed_is_iex() {
+        assert_eq!(AppPrefs::default().stream.data_feed, DataFeed::Iex);
+    }
+
+    #[test]
+    fn data_feed_loads_from_toml() {
+        let f = write_toml("[stream]\ndata_feed = \"sip\"\n");
+        let p = AppPrefs::load_from(f.path());
+        assert_eq!(p.stream.data_feed, DataFeed::Sip);
+        // Unset fields still take their defaults.
+        assert_eq!(p.stream.reconnect_backoff_base_ms, 1000);
+    }
+
+    #[test]
+    fn a_config_without_a_feed_keeps_iex() {
+        let f = write_toml("[stream]\nreconnect_max_attempts = 2\n");
+        assert_eq!(
+            AppPrefs::load_from(f.path()).stream.data_feed,
+            DataFeed::Iex
+        );
+    }
+
+    #[test]
+    fn an_unknown_feed_falls_back_to_defaults_without_crashing() {
+        let f = write_toml("[stream]\ndata_feed = \"otc\"\n");
+        assert_eq!(AppPrefs::load_from(f.path()), AppPrefs::default());
+    }
+
+    #[test]
+    fn every_feed_survives_a_save_and_reload() {
+        for feed in DataFeed::ALL {
+            let mut p = AppPrefs::default();
+            p.stream.data_feed = feed;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            p.write_to(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains(&format!(
+                "data_feed                 = \"{}\"",
+                feed.as_str()
+            )));
+            assert_eq!(AppPrefs::load_from(&path).stream.data_feed, feed);
+        }
     }
 }

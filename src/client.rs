@@ -101,6 +101,19 @@ impl AlpacaClient {
         format!("{}{}", self.config.base_url, path)
     }
 
+    /// Append the configured `feed` query parameter, when the feed has one.
+    fn add_feed(&self, params: &mut Vec<(&'static str, String)>) {
+        if let Some(feed) = self.config.data_feed.rest_feed() {
+            params.push(("feed", feed.to_string()));
+        }
+    }
+
+    /// `params` plus the configured `feed` parameter.
+    fn feed_params(&self, mut params: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
+        self.add_feed(&mut params);
+        params
+    }
+
     /// Build a URL against the Alpaca market-data API (`data.alpaca.markets`).
     ///
     /// In production the data API lives on a separate host from the broker API.
@@ -450,7 +463,7 @@ impl AlpacaClient {
         let symbols_param = symbols.join(",");
         self.http
             .get(self.data_url("/stocks/snapshots"))
-            .query(&[("symbols", symbols_param.as_str()), ("feed", "iex")])
+            .query(&self.feed_params(vec![("symbols", symbols_param)]))
             .headers(self.auth_headers()?)
             .send()
             .await
@@ -504,12 +517,12 @@ impl AlpacaClient {
         let mut all_bars: Vec<MinuteBar> = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
-            let mut params: Vec<(&str, String)> = vec![
+            let mut params: Vec<(&'static str, String)> = vec![
                 ("timeframe", "1Min".to_string()),
                 ("start", today.clone()),
-                ("feed", "iex".to_string()),
                 ("limit", "1000".to_string()),
             ];
+            self.add_feed(&mut params);
             if let Some(ref token) = page_token {
                 params.push(("page_token", token.clone()));
             }
@@ -547,13 +560,13 @@ impl AlpacaClient {
         let mut all_bars: Vec<HistoricalBar> = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
-            let mut params: Vec<(&str, String)> = vec![
+            let mut params: Vec<(&'static str, String)> = vec![
                 ("timeframe", timeframe.to_string()),
                 ("start", start.to_string()),
                 ("end", end.to_string()),
-                ("feed", "iex".to_string()),
                 ("limit", "1000".to_string()),
             ];
+            self.add_feed(&mut params);
             if let Some(ref token) = page_token {
                 params.push(("page_token", token.clone()));
             }
@@ -595,6 +608,7 @@ mod tests {
             secret: "secret".into(),
             env: AlpacaEnv::Paper,
             dry_run: false,
+            data_feed: Default::default(),
         }
     }
 
@@ -605,6 +619,7 @@ mod tests {
             secret: "secret".into(),
             env: AlpacaEnv::Live,
             dry_run: false,
+            data_feed: Default::default(),
         }
     }
 
@@ -636,6 +651,7 @@ mod tests {
             secret: "s".into(),
             env: AlpacaEnv::Paper,
             dry_run: true,
+            data_feed: Default::default(),
         };
         let client = AlpacaClient::new(config);
         assert!(client.is_dry_run());
@@ -649,6 +665,7 @@ mod tests {
             secret: "s".into(),
             env: AlpacaEnv::Paper,
             dry_run: false,
+            data_feed: Default::default(),
         };
         let client = AlpacaClient::new(config);
         assert_eq!(
@@ -1909,6 +1926,65 @@ mod tests {
         assert_eq!(h.timestamp, vec![100, 200]);
     }
 
+    // ── data feed ────────────────────────────────────────────────────────────
+
+    fn feed_client(server: &MockServer, feed: crate::config::DataFeed) -> AlpacaClient {
+        AlpacaClient::new(paper_config(server.uri()).with_data_feed(feed))
+    }
+
+    #[tokio::test]
+    async fn snapshots_and_bars_send_the_configured_feed() {
+        for feed in [crate::config::DataFeed::Iex, crate::config::DataFeed::Sip] {
+            let want = feed.as_str();
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/stocks/snapshots"))
+                .and(wiremock::matchers::query_param("feed", want))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/stocks/AAPL/bars"))
+                .and(wiremock::matchers::query_param("feed", want))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"bars": []})))
+                .expect(2)
+                .mount(&server)
+                .await;
+            let c = feed_client(&server, feed);
+            c.get_snapshots(&["AAPL".to_string()]).await.unwrap();
+            c.get_intraday_bars("AAPL").await.unwrap();
+            c.get_historical_bars("AAPL", "1Day", "2024-01-01", "2024-01-02")
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_crypto_feed_leaves_the_stock_feed_parameter_out() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/snapshots"))
+            .and(wiremock::matchers::query_param_is_missing("feed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param_is_missing("feed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"bars": []})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let c = feed_client(&server, crate::config::DataFeed::Crypto);
+        c.get_snapshots(&["AAPL".to_string()]).await.unwrap();
+        c.get_intraday_bars("AAPL").await.unwrap();
+        c.get_historical_bars("AAPL", "1Day", "2024-01-01", "2024-01-02")
+            .await
+            .unwrap();
+    }
+
     // ── null collections ──────────────────────────────────────────────────────
 
     /// Serve `body` for GET `route` and return a client pointed at it.
@@ -2125,6 +2201,7 @@ mod tests {
             secret: "s".into(),
             env: AlpacaEnv::Paper,
             dry_run: false,
+            data_feed: Default::default(),
         };
         let client = AlpacaClient::new(config);
         assert_eq!(

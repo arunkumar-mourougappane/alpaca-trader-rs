@@ -6,6 +6,7 @@ use crate::app::{
     OrderField, OrderSide, PrefsSection, PrefsState, StatusMessage, TrailType,
 };
 use crate::commands::Command;
+use crate::config::DataFeed;
 use crate::credentials::save_to_keychain;
 use crate::prefs::{AppPrefs, ChartMarker};
 use crate::types::PriceAlert;
@@ -1182,6 +1183,12 @@ fn activate_prefs_field(state: &mut PrefsState) {
             1 => {
                 state.editing_buf = Some(state.draft.stream.reconnect_backoff_base_ms.to_string());
             }
+            2 => {
+                state.dropdown = Some(DropdownState::new(
+                    DataFeed::ALL.iter().map(|f| f.as_str()).collect(),
+                    state.draft.stream.data_feed.as_str(),
+                ));
+            }
             _ => {}
         },
         PrefsSection::Notifications => match state.field_index {
@@ -1252,6 +1259,13 @@ fn apply_dropdown_selection(state: &mut PrefsState, selected: &str) {
             }
             _ => {}
         },
+        PrefsSection::Stream if state.field_index == 2 => {
+            state.draft.stream.data_feed = match selected {
+                "sip" => DataFeed::Sip,
+                "crypto" => DataFeed::Crypto,
+                _ => DataFeed::Iex,
+            };
+        }
         _ => {}
     }
 }
@@ -4759,6 +4773,7 @@ mod tests {
                 secret: "s".into(),
                 env: AlpacaEnv::Paper,
                 dry_run: false,
+                data_feed: Default::default(),
             },
             crate::prefs::AppPrefs::default(),
             std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -5118,6 +5133,7 @@ mod tests {
                 secret: "s".into(),
                 env: AlpacaEnv::Paper,
                 dry_run: false,
+                data_feed: Default::default(),
             },
             crate::prefs::AppPrefs::default(),
             std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -5132,5 +5148,54 @@ mod tests {
             .error
             .as_deref()
             .is_some_and(|e| e.contains("System busy")));
+    }
+
+    // ── prefs: data feed ─────────────────────────────────────────────────────
+
+    use crate::config::DataFeed;
+
+    #[test]
+    fn prefs_stream_field_2_opens_the_data_feed_dropdown() {
+        let mut app = make_test_app();
+        let mut state = PrefsState::new(&app.prefs);
+        state.section = PrefsSection::Stream;
+        state.field_index = 2;
+        app.modal = Some(Modal::Preferences(state));
+        press(&mut app, KeyCode::Enter);
+        let state = prefs_state(&app);
+        let dd = state.dropdown.as_ref().expect("dropdown should open");
+        assert_eq!(dd.options, vec!["iex", "sip", "crypto"]);
+        assert_eq!(dd.cursor, 0, "starts on the current feed");
+    }
+
+    #[test]
+    fn the_dropdown_starts_on_the_saved_feed() {
+        let mut app = make_test_app();
+        let mut state = PrefsState::new(&app.prefs);
+        state.draft.stream.data_feed = DataFeed::Sip;
+        state.section = PrefsSection::Stream;
+        state.field_index = 2;
+        app.modal = Some(Modal::Preferences(state));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(prefs_state(&app).dropdown.as_ref().unwrap().cursor, 1);
+    }
+
+    #[test]
+    fn choosing_each_feed_updates_the_draft() {
+        for (cursor, want) in [
+            (0, DataFeed::Iex),
+            (1, DataFeed::Sip),
+            (2, DataFeed::Crypto),
+        ] {
+            let mut app = make_test_app();
+            let mut state = PrefsState::new(&app.prefs);
+            state.section = PrefsSection::Stream;
+            state.field_index = 2;
+            state.dropdown = Some(DropdownState::new(vec!["iex", "sip", "crypto"], "iex"));
+            state.dropdown.as_mut().unwrap().cursor = cursor;
+            app.modal = Some(Modal::Preferences(state));
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(prefs_state(&app).draft.stream.data_feed, want);
+        }
     }
 }

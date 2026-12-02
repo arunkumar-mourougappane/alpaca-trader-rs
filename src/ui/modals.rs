@@ -1797,7 +1797,10 @@ fn prefs_footer_hint(state: &PrefsState) -> String {
             0 | 5 | 6 => "Enter:Open dropdown  Ctrl-S:Save",
             _ => "Space/Enter:Toggle  Ctrl-S:Save",
         },
-        PrefsSection::Stream => "Enter:Edit  Ctrl-S:Save",
+        PrefsSection::Stream => match state.field_index {
+            2 => "Enter:Open dropdown  Ctrl-S:Save",
+            _ => "Enter:Edit  Ctrl-S:Save",
+        },
         PrefsSection::Notifications => match state.field_index {
             0 => "Space/Enter:Toggle  Ctrl-S:Save",
             _ => "Enter:Edit  Ctrl-S:Save",
@@ -2070,6 +2073,10 @@ fn prefs_fields_for_section(state: &PrefsState, app: &App) -> Vec<(&'static str,
             (
                 "reconnect_backoff_base_ms",
                 edit_or_value(state, 1, d.stream.reconnect_backoff_base_ms.to_string()),
+            ),
+            (
+                "data_feed",
+                dropdown_or_value(state, 2, d.stream.data_feed.as_str().to_string()),
             ),
         ],
         PrefsSection::Notifications => vec![
@@ -5419,5 +5426,17 @@ mod tests {
                 render(frame, area, &Modal::OrderEntry(state), &mut app);
             })
             .unwrap();
+    }
+
+    #[test]
+    fn render_preferences_stream_section_shows_the_data_feed() {
+        let app = make_test_app();
+        let mut state = PrefsState::new(&app.prefs);
+        state.section = PrefsSection::Stream;
+        state.draft.stream.data_feed = crate::config::DataFeed::Sip;
+        let mut app = make_test_app();
+        let output = render_preferences_to_string(&mut app, &state);
+        assert!(output.contains("data_feed"), "{output}");
+        assert!(output.contains("sip"), "{output}");
     }
 }

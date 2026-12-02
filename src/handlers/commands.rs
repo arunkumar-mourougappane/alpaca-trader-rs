@@ -366,6 +366,7 @@ mod tests {
             secret: "secret".into(),
             env: AlpacaEnv::Paper,
             dry_run: false,
+            data_feed: Default::default(),
         }
     }
 
@@ -376,6 +377,7 @@ mod tests {
             secret: "secret".into(),
             env: AlpacaEnv::Paper,
             dry_run: true,
+            data_feed: Default::default(),
         }
     }
 

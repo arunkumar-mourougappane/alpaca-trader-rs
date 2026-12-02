@@ -290,6 +290,7 @@ mod integration {
             secret: "test-secret".to_string(),
             env: AlpacaEnv::Paper,
             dry_run: false,
+            data_feed: Default::default(),
         }
     }
 
