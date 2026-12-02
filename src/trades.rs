@@ -235,11 +235,12 @@ pub fn total_pnl<'a>(trades: impl IntoIterator<Item = &'a Trade>) -> Decimal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::OrderId;
     use rust_decimal_macros::dec;
 
     fn order(id: &str, symbol: &str, side: &str, qty: &str, price: &str, at: &str) -> Order {
         Order {
-            id: id.into(),
+            id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: side.into(),
             qty: Some(qty.parse().unwrap()),

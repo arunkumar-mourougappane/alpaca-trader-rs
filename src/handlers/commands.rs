@@ -157,7 +157,7 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
 
         Command::CancelOrder(id) => {
             info!(order_id = %id, "cancelling order");
-            match client.cancel_order(&id).await {
+            match client.cancel_order(id).await {
                 Ok(_) => {
                     info!(order_id = %id, "order cancelled");
                     let _ = tx.send(Event::StatusMsg("Order cancelled".into())).await;
@@ -177,7 +177,7 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
             symbol,
         } => {
             info!(symbol = %symbol, "adding to watchlist");
-            match client.add_to_watchlist(&watchlist_id, &symbol).await {
+            match client.add_to_watchlist(watchlist_id, &symbol).await {
                 Ok(wl) => {
                     info!(symbol = %symbol, "added to watchlist");
                     let _ = tx.send(Event::WatchlistUpdated(wl)).await;
@@ -206,7 +206,7 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
             );
             let refs: Vec<&str> = symbols.iter().map(String::as_str).collect();
             match client
-                .replace_watchlist(&watchlist_id, Some(&name), &refs)
+                .replace_watchlist(watchlist_id, Some(&name), &refs)
                 .await
             {
                 Ok(wl) => {
@@ -229,7 +229,7 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
             symbol,
         } => {
             info!(symbol = %symbol, "removing from watchlist");
-            match client.remove_from_watchlist(&watchlist_id, &symbol).await {
+            match client.remove_from_watchlist(watchlist_id, &symbol).await {
                 Ok(wl) => {
                     info!(symbol = %symbol, "removed from watchlist");
                     let _ = tx.send(Event::WatchlistUpdated(wl)).await;
@@ -346,6 +346,7 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
 mod tests {
     use super::*;
     use crate::config::{AlpacaConfig, AlpacaEnv};
+    use crate::types::{OrderId, WatchlistId};
     use rust_decimal_macros::dec;
     use serde_json::json;
     use std::sync::Arc;
@@ -379,7 +380,7 @@ mod tests {
 
     fn order_response() -> serde_json::Value {
         json!({
-            "id": "new-order-id",
+            "id": crate::types::fixture_uuid("new-order-id"),
             "symbol": "AAPL",
             "side": "buy",
             "qty": "10",
@@ -392,7 +393,7 @@ mod tests {
     }
 
     fn watchlist_response() -> serde_json::Value {
-        json!({ "id": "wl-1", "name": "Primary", "assets": [] })
+        json!({ "id": crate::types::fixture_uuid("wl-1"), "name": "Primary", "assets": [] })
     }
 
     async fn collect_events(rx: &mut mpsc::Receiver<Event>) -> Vec<Event> {
@@ -495,7 +496,10 @@ mod tests {
     async fn cancel_order_sends_cancelled_status() {
         let server = MockServer::start().await;
         Mock::given(method("DELETE"))
-            .and(path("/orders/order-abc"))
+            .and(path(format!(
+                "/orders/{}",
+                crate::types::fixture_uuid("order-abc")
+            )))
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
             .await;
@@ -505,7 +509,7 @@ mod tests {
         let notify = Arc::new(Notify::new());
 
         execute_one(
-            Command::CancelOrder("order-abc".into()),
+            Command::CancelOrder(OrderId::from_name("order-abc")),
             &tx,
             &client,
             &notify,
@@ -525,7 +529,10 @@ mod tests {
     async fn add_to_watchlist_emits_watchlist_updated() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/watchlists/wl-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(watchlist_response()))
             .mount(&server)
             .await;
@@ -536,7 +543,7 @@ mod tests {
 
         execute_one(
             Command::AddToWatchlist {
-                watchlist_id: "wl-1".into(),
+                watchlist_id: WatchlistId::from_name("wl-1"),
                 symbol: "NVDA".into(),
             },
             &tx,
@@ -558,7 +565,10 @@ mod tests {
     async fn remove_from_watchlist_emits_watchlist_updated() {
         let server = MockServer::start().await;
         Mock::given(method("DELETE"))
-            .and(path("/watchlists/wl-1/TLRY"))
+            .and(path(format!(
+                "/watchlists/{}/TLRY",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(watchlist_response()))
             .mount(&server)
             .await;
@@ -569,7 +579,7 @@ mod tests {
 
         execute_one(
             Command::RemoveFromWatchlist {
-                watchlist_id: "wl-1".into(),
+                watchlist_id: WatchlistId::from_name("wl-1"),
                 symbol: "TLRY".into(),
             },
             &tx,
@@ -1077,7 +1087,7 @@ mod tests {
             .and(wiremock::matchers::query_param("limit", "500"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!([{
-                    "id": "o1", "symbol": "AAPL", "side": "buy", "order_type": "market",
+                    "id": crate::types::fixture_uuid("o1"), "symbol": "AAPL", "side": "buy", "order_type": "market",
                     "status": "filled", "submitted_at": "2026-03-01T10:00:00Z",
                     "filled_qty": "1", "filled_avg_price": "100", "time_in_force": "day"
                 }])),
@@ -1154,7 +1164,10 @@ mod tests {
     async fn import_watchlist_puts_the_full_list_once_and_reports_the_summary() {
         let server = MockServer::start().await;
         Mock::given(method("PUT"))
-            .and(path("/watchlists/wl-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .and(wiremock::matchers::body_json(json!({
                 "name": "Primary",
                 "symbols": ["AAPL", "TSLA", "GOOG"]
@@ -1170,7 +1183,7 @@ mod tests {
 
         execute_one(
             Command::ImportWatchlist {
-                watchlist_id: "wl-1".into(),
+                watchlist_id: WatchlistId::from_name("wl-1"),
                 name: "Primary".into(),
                 symbols: vec!["AAPL".into(), "TSLA".into(), "GOOG".into()],
                 added: 2,
@@ -1197,7 +1210,10 @@ mod tests {
     async fn import_watchlist_api_error_reports_failure_and_does_not_update() {
         let server = MockServer::start().await;
         Mock::given(method("PUT"))
-            .and(path("/watchlists/wl-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(422))
             .mount(&server)
             .await;
@@ -1208,7 +1224,7 @@ mod tests {
 
         execute_one(
             Command::ImportWatchlist {
-                watchlist_id: "wl-1".into(),
+                watchlist_id: WatchlistId::from_name("wl-1"),
                 name: "Primary".into(),
                 symbols: vec!["ZZZZ".into()],
                 added: 1,

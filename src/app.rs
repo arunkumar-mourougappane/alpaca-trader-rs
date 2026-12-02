@@ -10,16 +10,16 @@ use ratatui::layout::Rect;
 /// The poller runs in its own task, so it reads the selection from here at the
 /// start of every poll. `None` means "no preference": the first list is used.
 #[derive(Debug, Clone, Default)]
-pub struct WatchlistSelection(Arc<Mutex<Option<String>>>);
+pub struct WatchlistSelection(Arc<Mutex<Option<WatchlistId>>>);
 
 impl WatchlistSelection {
     /// The selected watchlist id, if any.
-    pub fn get(&self) -> Option<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    pub fn get(&self) -> Option<WatchlistId> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Select the watchlist with this id (or none).
-    pub fn set(&self, id: Option<String>) {
+    pub fn set(&self, id: Option<WatchlistId>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = id;
     }
 }
@@ -95,7 +95,9 @@ impl PartialEq<StatusMessage> for StatusMessage {
 pub(crate) mod test_helpers {
     use super::*;
     use crate::config::{AlpacaConfig, AlpacaEnv};
+    use crate::types::WatchlistId;
     use crate::types::{Asset, Order, Watchlist};
+    use crate::types::{AssetId, OrderId};
     use rust_decimal_macros::dec;
 
     pub fn make_test_app() -> App {
@@ -119,7 +121,7 @@ pub(crate) mod test_helpers {
 
     pub fn make_order(id: &str, status: &str) -> Order {
         Order {
-            id: id.into(),
+            id: OrderId::from_name(id),
             symbol: "AAPL".into(),
             side: "buy".into(),
             qty: Some(dec!(10)),
@@ -137,7 +139,7 @@ pub(crate) mod test_helpers {
 
     pub fn make_asset(symbol: &str) -> Asset {
         Asset {
-            id: format!("id-{symbol}"),
+            id: AssetId::from_name(&format!("id-{symbol}")),
             symbol: symbol.into(),
             name: format!("{symbol} Corp"),
             exchange: "NASDAQ".into(),
@@ -149,9 +151,16 @@ pub(crate) mod test_helpers {
         }
     }
 
+    /// The ID `make_watchlist` gives every watchlist.
+    pub fn test_watchlist_id() -> WatchlistId {
+        "11111111-1111-1111-1111-111111111111"
+            .parse()
+            .expect("a valid UUID")
+    }
+
     pub fn make_watchlist(symbols: &[&str]) -> Watchlist {
         Watchlist {
-            id: "11111111-1111-1111-1111-111111111111".into(),
+            id: test_watchlist_id(),
             name: "Test".into(),
             assets: symbols.iter().map(|s| make_asset(s)).collect(),
         }
@@ -165,8 +174,8 @@ use crate::commands::Command;
 use crate::config::{AlpacaConfig, AlpacaEnv};
 use crate::prefs::AppPrefs;
 use crate::types::{
-    AccountInfo, Decimal, MarketClock, NewsArticle, Order, Position, PriceAlert, Quote, Snapshot,
-    Watchlist, WatchlistSummary,
+    AccountInfo, Decimal, MarketClock, NewsArticle, Order, OrderId, Position, PriceAlert, Quote,
+    Snapshot, Watchlist, WatchlistId, WatchlistSummary,
 };
 use crate::ui::theme::Theme;
 
@@ -644,7 +653,7 @@ impl PrefsState {
 
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
-    CancelOrder(String),
+    CancelOrder(OrderId),
     ClearAllAlerts,
     DiscardPrefs(Box<PrefsState>),
 }
@@ -686,11 +695,11 @@ pub enum Modal {
     /// On confirmation the `RemoveFromWatchlist` command is dispatched.
     ConfirmRemoveWatchlist {
         symbol: String,
-        watchlist_id: String,
+        watchlist_id: WatchlistId,
     },
     AddSymbol {
         input: String,
-        watchlist_id: String,
+        watchlist_id: WatchlistId,
     },
     /// Bulk watchlist import: a free-text area for comma/space/newline-separated
     /// symbols.
@@ -702,7 +711,7 @@ pub enum Modal {
         /// Raw text typed or pasted so far.
         input: String,
         /// UUID of the watchlist the symbols will be added to.
-        watchlist_id: String,
+        watchlist_id: WatchlistId,
     },
     /// Floating search input for looking up any ticker symbol globally.
     ///
@@ -948,7 +957,7 @@ pub struct App {
     pub watchlists: Vec<WatchlistSummary>,
     /// Id of the watchlist being shown. Updates for any other list are ignored,
     /// so a poll still in flight cannot overwrite a list the user just left.
-    pub active_watchlist_id: Option<String>,
+    pub active_watchlist_id: Option<WatchlistId>,
     /// The active list, shared with the REST poller so it fetches the right one.
     pub watchlist_selection: WatchlistSelection,
     /// Where preference changes made by the app (the last watchlist) are saved.
@@ -1108,9 +1117,15 @@ impl App {
         let price_alerts = prefs.price_alerts.clone();
         // Start on the list shown last time; the poller falls back to the first
         // list if it no longer exists.
-        let last_watchlist_id = prefs.app.last_watchlist_id.clone();
+        // The saved id is a string in config.toml; one that is not a valid id
+        // (hand-edited, say) is ignored rather than failing the whole file.
+        let last_watchlist_id = prefs
+            .app
+            .last_watchlist_id
+            .as_deref()
+            .and_then(|s| s.parse::<WatchlistId>().ok());
         let watchlist_selection = WatchlistSelection::default();
-        watchlist_selection.set(last_watchlist_id.clone());
+        watchlist_selection.set(last_watchlist_id);
         Self {
             config,
             prefs,
@@ -1125,7 +1140,7 @@ impl App {
             watchlist: None,
             watchlist_unavailable: false,
             watchlists: Vec::new(),
-            active_watchlist_id: last_watchlist_id.clone(),
+            active_watchlist_id: last_watchlist_id,
             watchlist_selection,
             prefs_path: (!cfg!(test)).then(AppPrefs::default_path).flatten(),
             snapshots: HashMap::new(),
@@ -1176,7 +1191,7 @@ impl App {
 
     /// Position of the active watchlist in [`App::watchlists`].
     pub fn active_watchlist_index(&self) -> Option<usize> {
-        let id = self.active_watchlist_id.as_deref()?;
+        let id = self.active_watchlist_id?;
         self.watchlists.iter().position(|w| w.id == id)
     }
 
@@ -1195,9 +1210,8 @@ impl App {
     pub fn set_watchlists(&mut self, lists: Vec<WatchlistSummary>) {
         self.watchlists = lists;
         if self.active_watchlist_index().is_none() {
-            self.active_watchlist_id = self.watchlists.first().map(|w| w.id.clone());
-            self.watchlist_selection
-                .set(self.active_watchlist_id.clone());
+            self.active_watchlist_id = self.watchlists.first().map(|w| w.id);
+            self.watchlist_selection.set(self.active_watchlist_id);
         }
     }
 
@@ -1220,13 +1234,13 @@ impl App {
         let next = (current + delta).rem_euclid(count as isize) as usize;
         let target = self.watchlists[next].clone();
 
-        self.active_watchlist_id = Some(target.id.clone());
-        self.watchlist_selection.set(Some(target.id.clone()));
+        self.active_watchlist_id = Some(target.id);
+        self.watchlist_selection.set(Some(target.id));
         // Drop the old list so its symbols are not shown under the new name; the
         // panel shows "Loading…" until the refresh below delivers the new one.
         self.watchlist = None;
         self.watchlist_state.select(None);
-        self.persist_last_watchlist(&target.id);
+        self.persist_last_watchlist(target.id);
         self.refresh_notify.notify_one();
         self.push_transient_status(format!(
             "Watchlist: {} ({}/{})",
@@ -1237,7 +1251,7 @@ impl App {
     }
 
     /// Remember `id` as the watchlist to open next time.
-    fn persist_last_watchlist(&mut self, id: &str) {
+    fn persist_last_watchlist(&mut self, id: WatchlistId) {
         self.prefs.app.last_watchlist_id = Some(id.to_string());
         if let Some(path) = &self.prefs_path {
             if let Err(e) = self.prefs.write_to(path) {
@@ -1340,10 +1354,10 @@ impl App {
         self.positions.get(i).map(|p| p.symbol.clone())
     }
 
-    pub fn selected_order_id(&self) -> Option<String> {
+    pub fn selected_order_id(&self) -> Option<OrderId> {
         let orders = self.filtered_orders();
         let i = self.orders_state.selected()?;
-        orders.get(i).map(|o| o.id.clone())
+        orders.get(i).map(|o| o.id)
     }
 
     /// Returns the ticker symbol of the selected row in the Orders table.
@@ -1518,6 +1532,7 @@ mod tests {
     use super::test_helpers::*;
     use super::*;
     use crate::types::AccountInfo;
+    use crate::types::WatchlistId;
     use rust_decimal_macros::dec;
 
     // ── PrefsSection ─────────────────────────────────────────────────────────
@@ -2646,7 +2661,7 @@ mod tests {
 
     fn summary(id: &str, name: &str) -> WatchlistSummary {
         WatchlistSummary {
-            id: id.into(),
+            id: WatchlistId::from_name(id),
             name: name.into(),
         }
     }
@@ -2662,8 +2677,8 @@ mod tests {
         let a = WatchlistSelection::default();
         let b = a.clone();
         assert_eq!(a.get(), None);
-        a.set(Some("x".into()));
-        assert_eq!(b.get(), Some("x".into()));
+        a.set(Some(WatchlistId::from_name("x")));
+        assert_eq!(b.get(), Some(WatchlistId::from_name("x")));
         b.set(None);
         assert_eq!(a.get(), None);
     }
@@ -2673,7 +2688,7 @@ mod tests {
         let (command_tx, _rx) = mpsc::channel(1);
         let (symbol_tx, _srx) = watch::channel(vec![]);
         let mut prefs = AppPrefs::default();
-        prefs.app.last_watchlist_id = Some("saved".into());
+        prefs.app.last_watchlist_id = Some(WatchlistId::from_name("saved").to_string());
         let app = App::new(
             make_test_app().config,
             prefs,
@@ -2681,8 +2696,14 @@ mod tests {
             command_tx,
             symbol_tx,
         );
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("saved"));
-        assert_eq!(app.watchlist_selection.get(), Some("saved".into()));
+        assert_eq!(
+            app.active_watchlist_id,
+            Some(WatchlistId::from_name("saved"))
+        );
+        assert_eq!(
+            app.watchlist_selection.get(),
+            Some(WatchlistId::from_name("saved"))
+        );
     }
 
     #[test]
@@ -2693,8 +2714,11 @@ mod tests {
     #[test]
     fn set_watchlists_activates_the_first_list_when_none_is_active() {
         let app = app_with_lists(&["a", "b", "c"]);
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("a"));
-        assert_eq!(app.watchlist_selection.get(), Some("a".into()));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("a")));
+        assert_eq!(
+            app.watchlist_selection.get(),
+            Some(WatchlistId::from_name("a"))
+        );
         assert_eq!(app.active_watchlist_index(), Some(0));
         assert_eq!(app.active_watchlist_name(), Some("A"));
     }
@@ -2702,19 +2726,22 @@ mod tests {
     #[test]
     fn set_watchlists_keeps_the_active_list_when_it_still_exists() {
         let mut app = app_with_lists(&["a", "b", "c"]);
-        app.active_watchlist_id = Some("c".into());
+        app.active_watchlist_id = Some(WatchlistId::from_name("c"));
         app.set_watchlists(vec![summary("b", "B"), summary("c", "C")]);
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("c"));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("c")));
         assert_eq!(app.active_watchlist_index(), Some(1));
     }
 
     #[test]
     fn set_watchlists_falls_back_to_the_first_list_when_the_active_one_is_gone() {
         let mut app = app_with_lists(&["a", "b"]);
-        app.active_watchlist_id = Some("b".into());
+        app.active_watchlist_id = Some(WatchlistId::from_name("b"));
         app.set_watchlists(vec![summary("x", "X"), summary("y", "Y")]);
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("x"));
-        assert_eq!(app.watchlist_selection.get(), Some("x".into()));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("x")));
+        assert_eq!(
+            app.watchlist_selection.get(),
+            Some(WatchlistId::from_name("x"))
+        );
         assert!(
             app.prefs.app.last_watchlist_id.is_none(),
             "only the user's own choice is remembered"
@@ -2734,16 +2761,20 @@ mod tests {
     fn cycling_forward_and_back_wraps_around() {
         let mut app = app_with_lists(&["a", "b", "c"]);
         app.cycle_watchlist(1);
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("b"));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("b")));
         app.cycle_watchlist(1);
         app.cycle_watchlist(1);
         assert_eq!(
-            app.active_watchlist_id.as_deref(),
-            Some("a"),
+            app.active_watchlist_id,
+            Some(WatchlistId::from_name("a")),
             "wraps forward"
         );
         app.cycle_watchlist(-1);
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("c"), "wraps back");
+        assert_eq!(
+            app.active_watchlist_id,
+            Some(WatchlistId::from_name("c")),
+            "wraps back"
+        );
     }
 
     #[test]
@@ -2759,7 +2790,10 @@ mod tests {
             "old symbols must not show under the new list"
         );
         assert_eq!(app.watchlist_state.selected(), None);
-        assert_eq!(app.watchlist_selection.get(), Some("b".into()));
+        assert_eq!(
+            app.watchlist_selection.get(),
+            Some(WatchlistId::from_name("b"))
+        );
         assert_eq!(app.current_status_text(), "Watchlist: B (2/2)");
     }
 
@@ -2778,7 +2812,10 @@ mod tests {
         let mut app = app_with_lists(&["only"]);
         app.watchlist = Some(make_watchlist(&["AAPL"]));
         app.cycle_watchlist(1);
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("only"));
+        assert_eq!(
+            app.active_watchlist_id,
+            Some(WatchlistId::from_name("only"))
+        );
         assert!(app.watchlist.is_some(), "the displayed list is kept");
         assert_eq!(app.current_status_text(), "Only one watchlist");
 
@@ -2797,9 +2834,10 @@ mod tests {
 
         app.cycle_watchlist(1);
 
-        assert_eq!(app.prefs.app.last_watchlist_id.as_deref(), Some("b"));
+        let b = WatchlistId::from_name("b").to_string();
+        assert_eq!(app.prefs.app.last_watchlist_id.as_deref(), Some(b.as_str()));
         let saved = AppPrefs::load_quiet_from(&path);
-        assert_eq!(saved.app.last_watchlist_id.as_deref(), Some("b"));
+        assert_eq!(saved.app.last_watchlist_id.as_deref(), Some(b.as_str()));
     }
 
     #[test]
@@ -2813,7 +2851,7 @@ mod tests {
 
         app.cycle_watchlist(1);
 
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("b"));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("b")));
     }
 
     #[test]
@@ -2828,5 +2866,54 @@ mod tests {
         o.filled_at = Some("2026-03-02T15:00:00Z".into());
         app.history.set_orders(&[o], false);
         assert_eq!(app.focused_symbol(), Some("NVDA".into()));
+    }
+
+    #[test]
+    fn a_saved_watchlist_id_that_is_not_a_uuid_is_ignored_not_fatal() {
+        let mut prefs = crate::prefs::AppPrefs::default();
+        prefs.app.last_watchlist_id = Some("hand-edited-nonsense".into());
+        let (command_tx, _) = tokio::sync::mpsc::channel(1);
+        let (symbol_tx, _) = tokio::sync::watch::channel(vec![]);
+        let app = App::new(
+            AlpacaConfig {
+                base_url: "http://localhost".into(),
+                key: "k".into(),
+                secret: "s".into(),
+                env: AlpacaEnv::Paper,
+                dry_run: false,
+                data_feed: Default::default(),
+            },
+            prefs,
+            Arc::new(tokio::sync::Notify::new()),
+            command_tx,
+            symbol_tx,
+        );
+        assert_eq!(app.active_watchlist_id, None);
+        assert_eq!(app.watchlist_selection.get(), None);
+    }
+
+    #[test]
+    fn a_saved_watchlist_id_that_is_a_uuid_is_restored() {
+        let id = WatchlistId::from_name("saved");
+        let mut prefs = crate::prefs::AppPrefs::default();
+        prefs.app.last_watchlist_id = Some(id.to_string());
+        let (command_tx, _) = tokio::sync::mpsc::channel(1);
+        let (symbol_tx, _) = tokio::sync::watch::channel(vec![]);
+        let app = App::new(
+            AlpacaConfig {
+                base_url: "http://localhost".into(),
+                key: "k".into(),
+                secret: "s".into(),
+                env: AlpacaEnv::Paper,
+                dry_run: false,
+                data_feed: Default::default(),
+            },
+            prefs,
+            Arc::new(tokio::sync::Notify::new()),
+            command_tx,
+            symbol_tx,
+        );
+        assert_eq!(app.active_watchlist_id, Some(id));
+        assert_eq!(app.watchlist_selection.get(), Some(id));
     }
 }

@@ -402,7 +402,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                 let wl_info = app
                     .watchlist
                     .as_ref()
-                    .map(|wl| (wl.id.clone(), in_watchlist));
+                    .map(|wl| (wl.id, in_watchlist));
                 if let Some((wl_id, remove)) = wl_info {
                     let (cmd, msg) = if remove {
                         (
@@ -480,8 +480,8 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                         ConfirmAction::CancelOrder(id) => {
                             send_command(
                                 app,
-                                Command::CancelOrder(id.clone()),
-                                format!("Cancelling {}…", &id[..id.len().min(8)]),
+                                Command::CancelOrder(*id),
+                                format!("Cancelling {}…", super::short_id(*id)),
                             );
                         }
                         ConfirmAction::ClearAllAlerts => {
@@ -543,7 +543,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                 send_command(
                     app,
                     Command::RemoveFromWatchlist {
-                        watchlist_id: watchlist_id.clone(),
+                        watchlist_id,
                         symbol: symbol.clone(),
                     },
                     format!("Removing {}…", symbol),
@@ -600,7 +600,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                     send_command(
                         app,
                         Command::AddToWatchlist {
-                            watchlist_id: watchlist_id.clone(),
+                            watchlist_id,
                             symbol: input.clone(),
                         },
                         format!("Adding {}…", input),
@@ -723,7 +723,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                 let wl_info = app
                     .watchlist
                     .as_ref()
-                    .map(|wl| (wl.id.clone(), in_watchlist));
+                    .map(|wl| (wl.id, in_watchlist));
                 if let Some((wl_id, remove)) = wl_info {
                     let (cmd, msg) = if remove {
                         (
@@ -1317,6 +1317,7 @@ fn apply_text_edit(state: &mut PrefsState, buf: &str) {
 
 #[cfg(test)]
 mod tests {
+    use crate::types::{OrderId, WatchlistId};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use rust_decimal_macros::dec;
 
@@ -2130,7 +2131,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::Confirm {
             message: "Cancel order?".into(),
-            action: ConfirmAction::CancelOrder("ord-1".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("ord-1")),
             confirmed: false,
         });
         press(&mut app, KeyCode::Char('y'));
@@ -2142,7 +2143,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::Confirm {
             message: "Cancel?".into(),
-            action: ConfirmAction::CancelOrder("ord-2".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("ord-2")),
             confirmed: false,
         });
         press(&mut app, KeyCode::Left);
@@ -2154,7 +2155,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::Confirm {
             message: "Cancel?".into(),
-            action: ConfirmAction::CancelOrder("ord-3".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("ord-3")),
             confirmed: false,
         });
         press(&mut app, KeyCode::Char('n'));
@@ -2169,7 +2170,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::Confirm {
             message: "Cancel?".into(),
-            action: ConfirmAction::CancelOrder("ord-4".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("ord-4")),
             confirmed: false,
         });
         press(&mut app, KeyCode::Right);
@@ -2184,7 +2185,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::Confirm {
             message: "Cancel?".into(),
-            action: ConfirmAction::CancelOrder("ord-5".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("ord-5")),
             confirmed: false,
         });
         press(&mut app, KeyCode::Enter);
@@ -2199,7 +2200,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::Confirm {
             message: "Cancel?".into(),
-            action: ConfirmAction::CancelOrder("ord-6".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("ord-6")),
             confirmed: true,
         });
         press(&mut app, KeyCode::Enter);
@@ -2214,7 +2215,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::Confirm {
             message: "Cancel?".into(),
-            action: ConfirmAction::CancelOrder("ord-7".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("ord-7")),
             confirmed: false,
         });
         press(&mut app, KeyCode::F(5));
@@ -2231,7 +2232,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "AAPL".into(),
-            watchlist_id: "wl-1".into(),
+            watchlist_id: WatchlistId::from_name("wl-1"),
         });
         press(&mut app, KeyCode::Char('y'));
         assert!(app.modal.is_none(), "y should close ConfirmRemoveWatchlist");
@@ -2242,7 +2243,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "TSLA".into(),
-            watchlist_id: "wl-1".into(),
+            watchlist_id: WatchlistId::from_name("wl-1"),
         });
         press(&mut app, KeyCode::Enter);
         assert!(
@@ -2256,7 +2257,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "NVDA".into(),
-            watchlist_id: "wl-2".into(),
+            watchlist_id: WatchlistId::from_name("wl-2"),
         });
         press(&mut app, KeyCode::Char('n'));
         assert!(
@@ -2270,7 +2271,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "MSFT".into(),
-            watchlist_id: "wl-3".into(),
+            watchlist_id: WatchlistId::from_name("wl-3"),
         });
         press(&mut app, KeyCode::Char('z'));
         assert!(
@@ -2286,7 +2287,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::AddSymbol {
             input: "AAP".into(),
-            watchlist_id: "wl-1".into(),
+            watchlist_id: WatchlistId::from_name("wl-1"),
         });
         press(&mut app, KeyCode::Char('l'));
         match &app.modal {
@@ -2302,7 +2303,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::AddSymbol {
             input: "AAPL".into(),
-            watchlist_id: "wl-1".into(),
+            watchlist_id: WatchlistId::from_name("wl-1"),
         });
         press(&mut app, KeyCode::Backspace);
         match &app.modal {
@@ -2316,7 +2317,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::AddSymbol {
             input: "AAPL".into(),
-            watchlist_id: "wl-1".into(),
+            watchlist_id: WatchlistId::from_name("wl-1"),
         });
         press(&mut app, KeyCode::Enter);
         assert!(
@@ -2330,7 +2331,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::AddSymbol {
             input: "".into(),
-            watchlist_id: "wl-1".into(),
+            watchlist_id: WatchlistId::from_name("wl-1"),
         });
         press(&mut app, KeyCode::Enter);
         assert!(
@@ -2344,7 +2345,7 @@ mod tests {
         let mut app = make_test_app();
         app.modal = Some(Modal::AddSymbol {
             input: "TS".into(),
-            watchlist_id: "wl-1".into(),
+            watchlist_id: WatchlistId::from_name("wl-1"),
         });
         press(&mut app, KeyCode::F(1));
         assert!(

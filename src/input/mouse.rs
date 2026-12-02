@@ -272,6 +272,7 @@ fn handle_modal_mouse(app: &mut App, col: u16, row: u16) {
 
 #[cfg(test)]
 mod tests {
+    use crate::types::{AssetId, OrderId, WatchlistId};
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use ratatui::layout::Rect;
     use rust_decimal_macros::dec;
@@ -398,7 +399,7 @@ mod tests {
         let mut app = make_test_app();
         app.active_tab = Tab::Watchlist;
         app.watchlist = Some(crate::types::Watchlist {
-            id: "w1".into(),
+            id: WatchlistId::from_name("w1"),
             name: "Default".into(),
             assets: vec![crate::types::Asset {
                 exchange: "NASDAQ".into(),
@@ -406,7 +407,7 @@ mod tests {
                 shortable: true,
                 fractionable: true,
                 easy_to_borrow: true,
-                id: "a1".into(),
+                id: AssetId::from_name("a1"),
                 symbol: "AAPL".into(),
                 name: "Apple Inc.".into(),
                 asset_class: "us_equity".into(),
@@ -592,7 +593,7 @@ mod tests {
         let mut app = make_test_app();
         app.active_tab = Tab::Orders;
         app.orders.push(Order {
-            id: "o1".into(),
+            id: OrderId::from_name("o1"),
             symbol: "AAPL".into(),
             side: "buy".into(),
             qty: Some(dec!(1)),

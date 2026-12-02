@@ -162,11 +162,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
     let rows: Vec<Row> = sorted_orders
         .iter()
         .map(|o| {
-            let short_id = if o.id.len() >= 8 {
-                format!("{}…", &o.id[..8])
-            } else {
-                o.id.clone()
-            };
+            let short_id = format!("{}…", crate::input::short_id(o.id));
 
             let side_style = if o.side == "buy" {
                 c.positive_style()
@@ -251,6 +247,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use crate::app::test_helpers::{make_order, make_test_app};
+    use crate::types::OrderId;
     use crate::ui::test_helpers::render_to_string;
     use rust_decimal_macros::dec;
 
@@ -313,7 +310,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "sell-id".into(),
+            id: OrderId::from_name("sell-id"),
             symbol: "TSLA".into(),
             side: "sell".into(),
             qty: Some(dec!(5)),
@@ -337,7 +334,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "limit-id".into(),
+            id: OrderId::from_name("limit-id"),
             symbol: "NVDA".into(),
             side: "buy".into(),
             qty: Some(dec!(2)),
@@ -382,7 +379,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "filled-id".into(),
+            id: OrderId::from_name("filled-id"),
             symbol: "MSFT".into(),
             side: "buy".into(),
             qty: Some(dec!(3)),
@@ -410,7 +407,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "filled-id2".into(),
+            id: OrderId::from_name("filled-id2"),
             symbol: "AMZN".into(),
             side: "sell".into(),
             qty: Some(dec!(1)),
@@ -465,7 +462,7 @@ mod tests {
 
     fn make_order_with_symbol(id: &str, symbol: &str) -> crate::types::Order {
         crate::types::Order {
-            id: id.into(),
+            id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: "buy".into(),
             qty: Some(dec!(5)),
@@ -567,7 +564,7 @@ mod tests {
 
     fn make_order_full(id: &str, symbol: &str, side: &str, status: &str) -> crate::types::Order {
         crate::types::Order {
-            id: id.into(),
+            id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: side.into(),
             qty: Some(dec!(5)),
@@ -669,7 +666,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "early".into(),
+            id: OrderId::from_name("early"),
             symbol: "AAPL".into(),
             side: "buy".into(),
             qty: Some(dec!(1)),
@@ -684,7 +681,7 @@ mod tests {
             time_in_force: "day".into(),
         });
         app.orders.push(Order {
-            id: "late".into(),
+            id: OrderId::from_name("late"),
             symbol: "TSLA".into(),
             side: "buy".into(),
             qty: Some(dec!(1)),
@@ -732,7 +729,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "notional-id".into(),
+            id: OrderId::from_name("notional-id"),
             symbol: "SPY".into(),
             side: "buy".into(),
             qty: None,
@@ -755,36 +752,16 @@ mod tests {
     }
 
     #[test]
-    fn orders_short_id_truncated_to_8_chars_with_ellipsis() {
+    fn orders_short_id_is_the_first_8_characters_of_the_uuid_with_an_ellipsis() {
         let mut app = make_test_app();
-        // id longer than 8 chars → truncated with "…"
-        app.orders.push(make_order("abcdefgh-longer-id", "new"));
+        let order = make_order("abcdefgh-longer-id", "new");
+        let first8: String = order.id.to_string().chars().take(8).collect();
+        app.orders.push(order);
         let output = render_orders_to_string(&mut app);
-        assert!(output.contains("abcdefgh"), "expected first 8 chars of id");
-        assert!(output.contains('…'), "expected ellipsis for truncated id");
-    }
-
-    #[test]
-    fn orders_short_id_not_truncated_when_short() {
-        use crate::types::Order;
-        let mut app = make_test_app();
-        app.orders.push(Order {
-            id: "short".into(),
-            symbol: "AAPL".into(),
-            side: "buy".into(),
-            qty: Some(dec!(1)),
-            notional: None,
-            order_type: "market".into(),
-            limit_price: None,
-            status: "new".into(),
-            submitted_at: None,
-            filled_at: None,
-            filled_qty: dec!(0),
-            filled_avg_price: None,
-            time_in_force: "day".into(),
-        });
-        let output = render_orders_to_string(&mut app);
-        assert!(output.contains("short"), "expected full short id");
+        assert!(
+            output.contains(&format!("{first8}…")),
+            "expected {first8}… in:\n{output}"
+        );
     }
 
     #[test]
@@ -792,7 +769,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "ts-order".into(),
+            id: OrderId::from_name("ts-order"),
             symbol: "GOOG".into(),
             side: "buy".into(),
             qty: Some(dec!(1)),
@@ -846,7 +823,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "fq-zero".into(),
+            id: OrderId::from_name("fq-zero"),
             symbol: "AMZN".into(),
             side: "buy".into(),
             qty: Some(dec!(5)),
@@ -871,7 +848,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
-            id: "fq-empty".into(),
+            id: OrderId::from_name("fq-empty"),
             symbol: "META".into(),
             side: "buy".into(),
             qty: Some(dec!(3)),

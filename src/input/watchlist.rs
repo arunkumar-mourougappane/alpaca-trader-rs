@@ -80,7 +80,7 @@ pub(crate) fn handle_watchlist_key(app: &mut App, key: crossterm::event::KeyEven
         }
         KeyCode::Char('a') => {
             if let Some(wl) = &app.watchlist {
-                let id = wl.id.clone();
+                let id = wl.id;
                 app.modal = Some(Modal::AddSymbol {
                     input: String::new(),
                     watchlist_id: id,
@@ -95,7 +95,7 @@ pub(crate) fn handle_watchlist_key(app: &mut App, key: crossterm::event::KeyEven
             Some(wl) => {
                 app.modal = Some(Modal::BulkImport {
                     input: String::new(),
-                    watchlist_id: wl.id.clone(),
+                    watchlist_id: wl.id,
                 });
             }
             None => app.push_transient_status("No watchlist loaded to import into"),
@@ -158,7 +158,7 @@ pub(crate) fn handle_watchlist_key(app: &mut App, key: crossterm::event::KeyEven
             if let (Some(symbol), Some(wl)) =
                 (app.selected_watchlist_symbol(), app.watchlist.as_ref())
             {
-                let watchlist_id = wl.id.clone();
+                let watchlist_id = wl.id;
                 if app.prefs.safety.confirm_watchlist_remove {
                     app.modal = Some(Modal::ConfirmRemoveWatchlist {
                         symbol,
@@ -272,7 +272,7 @@ mod tests {
         assert!(matches!(
             &app.modal,
             Some(Modal::BulkImport { input, watchlist_id })
-                if input.is_empty() && watchlist_id == "11111111-1111-1111-1111-111111111111"
+                if input.is_empty() && *watchlist_id == crate::app::test_helpers::test_watchlist_id()
         ));
     }
 

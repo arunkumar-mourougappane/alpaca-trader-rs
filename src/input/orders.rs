@@ -50,7 +50,7 @@ pub(crate) fn handle_orders_key(app: &mut App, key: crossterm::event::KeyEvent) 
         KeyCode::Char('c') => {
             if let Some(id) = app.selected_order_id() {
                 app.modal = Some(Modal::Confirm {
-                    message: format!("Cancel order {}?", &id[..id.len().min(8)]),
+                    message: format!("Cancel order {}?", crate::input::short_id(id)),
                     action: ConfirmAction::CancelOrder(id),
                     confirmed: false,
                 });

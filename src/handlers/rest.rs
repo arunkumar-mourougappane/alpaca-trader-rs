@@ -144,13 +144,12 @@ async fn poll_watchlist(client: &AlpacaClient, tx: &Sender<Event>, selection: &W
     let _ = tx.send(Event::WatchlistsListed(summaries.clone())).await;
     let wanted = selection.get();
     let Some(target) = wanted
-        .as_deref()
         .and_then(|id| summaries.iter().find(|s| s.id == id))
         .or_else(|| summaries.first())
     else {
         return;
     };
-    match client.get_watchlist(&target.id).await {
+    match client.get_watchlist(target.id).await {
         Ok(w) => {
             let symbols: Vec<String> = w.assets.iter().map(|a| a.symbol.clone()).collect();
             let _ = tx.send(Event::WatchlistUpdated(w)).await;
@@ -199,6 +198,7 @@ mod tests {
     use crate::client::AlpacaClient;
     use crate::config::{AlpacaConfig, AlpacaEnv};
     use crate::events::Event;
+    use crate::types::WatchlistId;
     use serde_json::json;
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
@@ -264,15 +264,18 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": "wl-id-1", "name": "Primary"}
+                {"id": crate::types::fixture_uuid("wl-id-1"), "name": "Primary"}
             ])))
             .mount(server)
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/watchlists/wl-id-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-id-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-id-1", "name": "Primary", "assets": []
+                "id": crate::types::fixture_uuid("wl-id-1"), "name": "Primary", "assets": []
             })))
             .mount(server)
             .await;
@@ -613,19 +616,22 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": "wl-snap-1", "name": "Snap Test"}
+                {"id": crate::types::fixture_uuid("wl-snap-1"), "name": "Snap Test"}
             ])))
             .mount(&server)
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/watchlists/wl-snap-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-snap-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-snap-1",
+                "id": crate::types::fixture_uuid("wl-snap-1"),
                 "name": "Snap Test",
                 "assets": [
                     {
-                        "id": "asset-aapl",
+                        "id": crate::types::fixture_uuid("asset-aapl"),
                         "symbol": "AAPL",
                         "name": "Apple Inc",
                         "exchange": "NASDAQ",
@@ -905,14 +911,17 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": "wl-err-1", "name": "Primary"}
+                {"id": crate::types::fixture_uuid("wl-err-1"), "name": "Primary"}
             ])))
             .mount(&server)
             .await;
 
         // … but fetching the detail returns 500.
         Mock::given(method("GET"))
-            .and(path("/watchlists/wl-err-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-err-1")
+            )))
             .respond_with(ResponseTemplate::new(500))
             .mount(&server)
             .await;
@@ -938,19 +947,22 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": "wl-snap-err", "name": "Primary"}
+                {"id": crate::types::fixture_uuid("wl-snap-err"), "name": "Primary"}
             ])))
             .mount(&server)
             .await;
 
         Mock::given(method("GET"))
-            .and(path("/watchlists/wl-snap-err"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-snap-err")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-snap-err",
+                "id": crate::types::fixture_uuid("wl-snap-err"),
                 "name": "Primary",
                 "assets": [
                     {
-                        "id": "asset-aapl",
+                        "id": crate::types::fixture_uuid("asset-aapl"),
                         "symbol": "AAPL",
                         "name": "Apple Inc",
                         "exchange": "NASDAQ",
@@ -1005,18 +1017,20 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": "wl-a", "name": "Alpha"},
-                {"id": "wl-b", "name": "Beta"}
+                {"id": crate::types::fixture_uuid("wl-a"), "name": "Alpha"},
+                {"id": crate::types::fixture_uuid("wl-b"), "name": "Beta"}
             ])))
             .mount(server)
             .await;
         for (id, name) in [("wl-a", "Alpha"), ("wl-b", "Beta")] {
             Mock::given(method("GET"))
-                .and(path(format!("/watchlists/{id}")))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({"id": id, "name": name, "assets": []})),
-                )
+                .and(path(format!(
+                    "/watchlists/{}",
+                    crate::types::fixture_uuid(id)
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    json!({"id": crate::types::fixture_uuid(id), "name": name, "assets": []}),
+                ))
                 .mount(server)
                 .await;
         }
@@ -1041,16 +1055,16 @@ mod tests {
         (events, paths)
     }
 
-    fn updated_id(events: &[Event]) -> Option<String> {
+    fn updated_id(events: &[Event]) -> Option<WatchlistId> {
         events.iter().find_map(|e| match e {
-            Event::WatchlistUpdated(w) => Some(w.id.clone()),
+            Event::WatchlistUpdated(w) => Some(w.id),
             _ => None,
         })
     }
 
-    fn listed_ids(events: &[Event]) -> Option<Vec<String>> {
+    fn listed_ids(events: &[Event]) -> Option<Vec<WatchlistId>> {
         events.iter().rev().find_map(|e| match e {
-            Event::WatchlistsListed(l) => Some(l.iter().map(|s| s.id.clone()).collect()),
+            Event::WatchlistsListed(l) => Some(l.iter().map(|s| s.id).collect()),
             _ => None,
         })
     }
@@ -1060,18 +1074,27 @@ mod tests {
         let server = MockServer::start().await;
         mount_two_lists(&server).await;
         let selection = WatchlistSelection::default();
-        selection.set(Some("wl-b".into()));
+        selection.set(Some(WatchlistId::from_name("wl-b")));
 
         let (events, paths) = poll_with(&server, &selection).await;
 
         assert_eq!(
             listed_ids(&events),
-            Some(vec!["wl-a".into(), "wl-b".into()])
+            Some(vec![
+                WatchlistId::from_name("wl-a"),
+                WatchlistId::from_name("wl-b")
+            ])
         );
-        assert_eq!(updated_id(&events), Some("wl-b".into()));
-        assert!(paths.contains(&"/watchlists/wl-b".to_string()));
+        assert_eq!(updated_id(&events), Some(WatchlistId::from_name("wl-b")));
+        assert!(paths.contains(&format!(
+            "/watchlists/{}",
+            crate::types::fixture_uuid("wl-b")
+        )));
         assert!(
-            !paths.contains(&"/watchlists/wl-a".to_string()),
+            !paths.contains(&format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-a")
+            )),
             "only the selected list is fetched; got: {paths:?}"
         );
     }
@@ -1081,7 +1104,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_two_lists(&server).await;
         let (events, _) = poll_with(&server, &WatchlistSelection::default()).await;
-        assert_eq!(updated_id(&events), Some("wl-a".into()));
+        assert_eq!(updated_id(&events), Some(WatchlistId::from_name("wl-a")));
     }
 
     #[tokio::test]
@@ -1089,12 +1112,14 @@ mod tests {
         let server = MockServer::start().await;
         mount_two_lists(&server).await;
         let selection = WatchlistSelection::default();
-        selection.set(Some("deleted-list".into()));
+        selection.set(Some(WatchlistId::from_name("deleted-list")));
 
         let (events, paths) = poll_with(&server, &selection).await;
 
-        assert_eq!(updated_id(&events), Some("wl-a".into()));
-        assert!(!paths.iter().any(|p| p.contains("deleted-list")));
+        assert_eq!(updated_id(&events), Some(WatchlistId::from_name("wl-a")));
+        assert!(!paths
+            .iter()
+            .any(|p| p.contains(&crate::types::fixture_uuid("deleted-list"))));
     }
 
     #[tokio::test]
@@ -1103,23 +1128,30 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists"))
             .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!([{"id": "only", "name": "Only"}])),
+                ResponseTemplate::new(200).set_body_json(
+                    json!([{"id": crate::types::fixture_uuid("only"), "name": "Only"}]),
+                ),
             )
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/watchlists/only"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"id": "only", "name": "Only", "assets": []})),
-            )
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("only")
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"id": crate::types::fixture_uuid("only"), "name": "Only", "assets": []}),
+            ))
             .mount(&server)
             .await;
 
         let (events, _) = poll_with(&server, &WatchlistSelection::default()).await;
 
-        assert_eq!(listed_ids(&events), Some(vec!["only".into()]));
-        assert_eq!(updated_id(&events), Some("only".into()));
+        assert_eq!(
+            listed_ids(&events),
+            Some(vec![WatchlistId::from_name("only")])
+        );
+        assert_eq!(updated_id(&events), Some(WatchlistId::from_name("only")));
     }
 
     #[tokio::test]
@@ -1131,7 +1163,7 @@ mod tests {
             .mount(&server)
             .await;
         let selection = WatchlistSelection::default();
-        selection.set(Some("wl-a".into()));
+        selection.set(Some(WatchlistId::from_name("wl-a")));
 
         let (events, paths) = poll_with(&server, &selection).await;
 

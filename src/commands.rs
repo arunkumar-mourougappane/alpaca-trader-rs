@@ -1,6 +1,8 @@
 //! Commands sent across the sync/async boundary from the UI to the async handler task.
 use rust_decimal::Decimal;
 
+use crate::types::{OrderId, WatchlistId};
+
 /// Commands sent from `update()` (sync) to the async command-handler task.
 ///
 /// This enum bridges the sync/async boundary for all mutation operations
@@ -38,25 +40,25 @@ pub enum Command {
         stop_loss_limit_price: Option<Decimal>,
     },
     /// Cancel an open order identified by its Alpaca order ID.
-    CancelOrder(String),
+    CancelOrder(OrderId),
     /// Add a symbol to a watchlist.
     AddToWatchlist {
         /// UUID of the target watchlist.
-        watchlist_id: String,
+        watchlist_id: WatchlistId,
         /// Ticker symbol to add.
         symbol: String,
     },
     /// Remove a symbol from a watchlist.
     RemoveFromWatchlist {
         /// UUID of the target watchlist.
-        watchlist_id: String,
+        watchlist_id: WatchlistId,
         /// Ticker symbol to remove.
         symbol: String,
     },
     /// Add many symbols to a watchlist in one `PUT /watchlists/{id}` request.
     ImportWatchlist {
         /// UUID of the target watchlist.
-        watchlist_id: String,
+        watchlist_id: WatchlistId,
         /// Current name of the watchlist (the PUT replaces name and symbols).
         name: String,
         /// The complete symbol list after the import: existing symbols first,

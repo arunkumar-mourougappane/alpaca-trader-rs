@@ -2166,6 +2166,7 @@ fn dropdown_or_value(state: &PrefsState, field_idx: usize, fallback: String) -> 
 
 #[cfg(test)]
 mod tests {
+    use crate::types::{AssetId, OrderId, WatchlistId};
     use ratatui::{backend::TestBackend, Terminal};
     use rust_decimal_macros::dec;
 
@@ -2711,7 +2712,7 @@ mod tests {
                     area,
                     &Modal::ConfirmRemoveWatchlist {
                         symbol: "NVDA".into(),
-                        watchlist_id: "wl-1".into(),
+                        watchlist_id: WatchlistId::from_name("wl-1"),
                     },
                     &mut app,
                 );
@@ -2941,7 +2942,7 @@ mod tests {
                     frame,
                     area,
                     message,
-                    &ConfirmAction::CancelOrder("id".into()),
+                    &ConfirmAction::CancelOrder(OrderId::from_name("id")),
                     confirmed,
                     &mut app,
                 );
@@ -3027,7 +3028,7 @@ mod tests {
                     area,
                     &Modal::Confirm {
                         message: "Delete?".into(),
-                        action: ConfirmAction::CancelOrder("id".into()),
+                        action: ConfirmAction::CancelOrder(OrderId::from_name("id")),
                         confirmed: false,
                     },
                     &mut app,
@@ -3132,7 +3133,7 @@ mod tests {
                     area,
                     &Modal::AddSymbol {
                         input: "GOOG".into(),
-                        watchlist_id: "wl-1".into(),
+                        watchlist_id: WatchlistId::from_name("wl-1"),
                     },
                     &mut app,
                 );
@@ -3904,7 +3905,7 @@ mod tests {
         let mut app = make_test_app();
         app.positions.push(make_position("AAPL"));
         app.orders.push(crate::types::Order {
-            id: "ord-1".into(),
+            id: OrderId::from_name("ord-1"),
             symbol: "AAPL".into(),
             side: "buy".into(),
             qty: Some(dec!(5)),
@@ -3935,7 +3936,7 @@ mod tests {
         app.positions.push(make_position("AAPL"));
         // filled orders should NOT appear in the open-orders pane
         app.orders.push(crate::types::Order {
-            id: "ord-filled".into(),
+            id: OrderId::from_name("ord-filled"),
             symbol: "AAPL".into(),
             side: "buy".into(),
             qty: Some(dec!(5)),
@@ -4001,7 +4002,7 @@ mod tests {
         let mut app = make_test_app();
         app.positions.push(make_position("AAPL"));
         app.orders.push(crate::types::Order {
-            id: "ord-mkt".into(),
+            id: OrderId::from_name("ord-mkt"),
             symbol: "AAPL".into(),
             side: "buy".into(),
             qty: Some(dec!(3)),
@@ -4388,10 +4389,10 @@ mod tests {
         use crate::types::{Asset, Watchlist};
         let mut app = make_test_app();
         app.watchlist = Some(Watchlist {
-            id: "wl-1".into(),
+            id: WatchlistId::from_name("wl-1"),
             name: "Test".into(),
             assets: vec![Asset {
-                id: "id-AAPL".into(),
+                id: AssetId::from_name("id-AAPL"),
                 symbol: "AAPL".into(),
                 name: "Apple Inc".into(),
                 exchange: "NASDAQ".into(),
@@ -4499,7 +4500,7 @@ mod tests {
                     frame,
                     area,
                     "Cancel?",
-                    &ConfirmAction::CancelOrder("id".into()),
+                    &ConfirmAction::CancelOrder(OrderId::from_name("id")),
                     false,
                     &mut app,
                 );
@@ -5309,7 +5310,7 @@ mod tests {
                     area,
                     &Modal::BulkImport {
                         input: input.into(),
-                        watchlist_id: "wl".into(),
+                        watchlist_id: WatchlistId::from_name("wl"),
                     },
                     app,
                 );

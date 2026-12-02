@@ -1,7 +1,7 @@
 use alpaca_trader_rs::{
     client::AlpacaClient,
     config::{AlpacaConfig, AlpacaEnv},
-    types::OrderRequest,
+    types::{OrderId, OrderRequest, WatchlistId},
 };
 use rust_decimal_macros::dec;
 use serde_json::json;
@@ -36,7 +36,7 @@ fn account_json() -> serde_json::Value {
 
 fn order_json(id: &str) -> serde_json::Value {
     json!({
-        "id": id,
+        "id": alpaca_trader_rs::types::fixture_uuid(id),
         "symbol": "AAPL",
         "side": "buy",
         "qty": "10",
@@ -51,10 +51,10 @@ fn order_json(id: &str) -> serde_json::Value {
 
 fn watchlist_json(id: &str) -> serde_json::Value {
     json!({
-        "id": id,
+        "id": alpaca_trader_rs::types::fixture_uuid(id),
         "name": "Primary",
         "assets": [{
-            "id": "asset-1",
+            "id": alpaca_trader_rs::types::fixture_uuid("asset-1"),
             "symbol": "AAPL",
             "name": "Apple Inc.",
             "exchange": "NASDAQ",
@@ -281,7 +281,7 @@ async fn get_orders_notional_order_qty_is_none() {
     Mock::given(method("GET"))
         .and(path("/orders"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-            "id": "o1",
+            "id": alpaca_trader_rs::types::fixture_uuid("o1"),
             "symbol": "AAPL",
             "side": "buy",
             "qty": null,
@@ -324,7 +324,7 @@ async fn submit_order_posts_to_correct_path() {
         ..Default::default()
     };
     let order = client.submit_order(&req).await.unwrap();
-    assert_eq!(order.id, "new-order-id");
+    assert_eq!(order.id, OrderId::from_name("new-order-id"));
     assert_eq!(order.symbol, "AAPL");
 }
 
@@ -335,13 +335,18 @@ async fn cancel_order_sends_delete_to_correct_path() {
     let server = MockServer::start().await;
 
     Mock::given(method("DELETE"))
-        .and(path("/orders/order-abc-123"))
+        .and(path(format!(
+            "/orders/{}",
+            alpaca_trader_rs::types::fixture_uuid("order-abc-123")
+        )))
         .respond_with(ResponseTemplate::new(204))
         .mount(&server)
         .await;
 
     let client = AlpacaClient::new(test_config(server.uri()));
-    let result = client.cancel_order("order-abc-123").await;
+    let result = client
+        .cancel_order(OrderId::from_name("order-abc-123"))
+        .await;
     assert!(result.is_ok());
 }
 
@@ -377,8 +382,8 @@ async fn list_watchlists_returns_summaries_without_assets() {
     Mock::given(method("GET"))
         .and(path("/watchlists"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"id": "wl-1", "name": "Primary"},
-            {"id": "wl-2", "name": "Tech"}
+            {"id": alpaca_trader_rs::types::fixture_uuid("wl-1"), "name": "Primary"},
+            {"id": alpaca_trader_rs::types::fixture_uuid("wl-2"), "name": "Tech"}
         ])))
         .mount(&server)
         .await;
@@ -386,7 +391,7 @@ async fn list_watchlists_returns_summaries_without_assets() {
     let client = AlpacaClient::new(test_config(server.uri()));
     let summaries = client.list_watchlists().await.unwrap();
     assert_eq!(summaries.len(), 2);
-    assert_eq!(summaries[0].id, "wl-1");
+    assert_eq!(summaries[0].id, WatchlistId::from_name("wl-1"));
     assert_eq!(summaries[1].name, "Tech");
 }
 
@@ -397,14 +402,20 @@ async fn get_watchlist_returns_full_asset_list() {
     let server = MockServer::start().await;
 
     Mock::given(method("GET"))
-        .and(path("/watchlists/wl-1"))
+        .and(path(format!(
+            "/watchlists/{}",
+            alpaca_trader_rs::types::fixture_uuid("wl-1")
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_json(watchlist_json("wl-1")))
         .mount(&server)
         .await;
 
     let client = AlpacaClient::new(test_config(server.uri()));
-    let wl = client.get_watchlist("wl-1").await.unwrap();
-    assert_eq!(wl.id, "wl-1");
+    let wl = client
+        .get_watchlist(WatchlistId::from_name("wl-1"))
+        .await
+        .unwrap();
+    assert_eq!(wl.id, WatchlistId::from_name("wl-1"));
     assert_eq!(wl.assets.len(), 1);
     assert_eq!(wl.assets[0].symbol, "AAPL");
     assert!(wl.assets[0].tradable);
@@ -417,14 +428,20 @@ async fn add_to_watchlist_posts_to_correct_path() {
     let server = MockServer::start().await;
 
     Mock::given(method("POST"))
-        .and(path("/watchlists/wl-1"))
+        .and(path(format!(
+            "/watchlists/{}",
+            alpaca_trader_rs::types::fixture_uuid("wl-1")
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_json(watchlist_json("wl-1")))
         .mount(&server)
         .await;
 
     let client = AlpacaClient::new(test_config(server.uri()));
-    let wl = client.add_to_watchlist("wl-1", "AAPL").await.unwrap();
-    assert_eq!(wl.id, "wl-1");
+    let wl = client
+        .add_to_watchlist(WatchlistId::from_name("wl-1"), "AAPL")
+        .await
+        .unwrap();
+    assert_eq!(wl.id, WatchlistId::from_name("wl-1"));
 }
 
 // ── remove_from_watchlist ─────────────────────────────────────────────────────
@@ -434,9 +451,12 @@ async fn remove_from_watchlist_deletes_correct_path() {
     let server = MockServer::start().await;
 
     Mock::given(method("DELETE"))
-        .and(path("/watchlists/wl-1/AAPL"))
+        .and(path(format!(
+            "/watchlists/{}/AAPL",
+            alpaca_trader_rs::types::fixture_uuid("wl-1")
+        )))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "wl-1",
+            "id": alpaca_trader_rs::types::fixture_uuid("wl-1"),
             "name": "Primary",
             "assets": []
         })))
@@ -444,7 +464,10 @@ async fn remove_from_watchlist_deletes_correct_path() {
         .await;
 
     let client = AlpacaClient::new(test_config(server.uri()));
-    let wl = client.remove_from_watchlist("wl-1", "AAPL").await.unwrap();
+    let wl = client
+        .remove_from_watchlist(WatchlistId::from_name("wl-1"), "AAPL")
+        .await
+        .unwrap();
     assert!(wl.assets.is_empty());
 }
 
