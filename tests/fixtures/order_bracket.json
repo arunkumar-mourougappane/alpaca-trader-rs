@@ -1,0 +1,45 @@
+{
+  "id": "e4c3f7a1-8d2b-4f6e-a1c5-3b9d7e2f6a10",
+  "created_at": "2021-03-16T18:38:01.942282Z",
+  "submitted_at": "2021-03-16T18:38:01.937734Z",
+  "filled_at": null,
+  "symbol": "AAPL",
+  "notional": null,
+  "qty": "10",
+  "filled_qty": "0",
+  "filled_avg_price": null,
+  "order_class": "bracket",
+  "order_type": "limit",
+  "type": "limit",
+  "side": "buy",
+  "time_in_force": "gtc",
+  "limit_price": "150.00",
+  "stop_price": null,
+  "status": "new",
+  "legs": [
+    {
+      "id": "f1a2b3c4-d5e6-4f70-8192-a3b4c5d6e7f8",
+      "symbol": "AAPL",
+      "side": "sell",
+      "qty": "10",
+      "filled_qty": "0",
+      "filled_avg_price": null,
+      "order_type": "limit",
+      "limit_price": "160.00",
+      "status": "held",
+      "time_in_force": "gtc"
+    },
+    {
+      "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "symbol": "AAPL",
+      "side": "sell",
+      "qty": "10",
+      "filled_qty": "0",
+      "filled_avg_price": null,
+      "order_type": "stop",
+      "limit_price": null,
+      "status": "held",
+      "time_in_force": "gtc"
+    }
+  ]
+}
