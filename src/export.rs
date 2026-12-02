@@ -1,4 +1,4 @@
-//! CSV snapshot export of the account's positions.
+//! CSV export of the account's positions and trade history.
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -7,6 +7,7 @@ use chrono::{DateTime, Local, SecondsFormat};
 
 use crate::logging::expand_tilde;
 use crate::prefs::ExportSection;
+use crate::trades::Trade;
 use crate::types::Position;
 
 /// Column header of a snapshot file.
@@ -45,6 +46,60 @@ pub fn positions_csv(positions: &[Position], timestamp: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Column header of a trade history file.
+pub const TRADES_CSV_HEADER: &str = "date,symbol,side,qty,avg_fill,realized_pl";
+
+/// Render `trades` as CSV, in the order given.
+///
+/// Quantities and prices are written as parsed from Alpaca; `realized_pl` is
+/// rounded to cents and left empty for trades that only opened a position.
+pub fn trades_csv(trades: &[&Trade]) -> String {
+    let mut out = String::from(TRADES_CSV_HEADER);
+    out.push('\n');
+    for t in trades {
+        let row = [
+            t.date.to_string(),
+            t.symbol.clone(),
+            t.side.clone(),
+            t.qty.to_string(),
+            t.avg_fill.to_string(),
+            t.pnl.map(|p| format!("{p:.2}")).unwrap_or_default(),
+        ];
+        let row: Vec<String> = row.iter().map(|f| csv_field(f)).collect();
+        out.push_str(&row.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// `<dir>/trades_YYYY-MM-DD_HH-MM-SS.csv` for the local time `now`.
+pub fn trades_path(dir: &Path, now: DateTime<Local>) -> PathBuf {
+    dir.join(now.format("trades_%Y-%m-%d_%H-%M-%S.csv").to_string())
+}
+
+/// Write `trades` into the configured snapshot directory, creating it if
+/// needed, and return the file's path.
+///
+/// # Errors
+///
+/// Fails when there are no trades, no directory can be determined, or the
+/// file cannot be written.
+pub fn export_trades(
+    cfg: &ExportSection,
+    trades: &[&Trade],
+    now: DateTime<Local>,
+) -> Result<PathBuf> {
+    if trades.is_empty() {
+        bail!("no trades to export");
+    }
+    let dir = snapshot_dir(cfg).context("could not determine a snapshot directory")?;
+    let path = trades_path(&dir, now);
+    ensure_parent_dir(&path)?;
+    write_private(&path, &trades_csv(trades))
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
 }
 
 /// The platform's default snapshot directory: `alpaca-trader/snapshots` under
@@ -371,5 +426,101 @@ mod tests {
             .expect("enabled with positions")
             .unwrap();
         assert!(written.exists());
+    }
+    // ── trade history ────────────────────────────────────────────────────────
+
+    fn trade(symbol: &str, side: &str, pnl: Option<f64>) -> Trade {
+        let at = chrono::Utc.with_ymd_and_hms(2026, 3, 2, 15, 0, 0).unwrap();
+        Trade {
+            filled_at: at,
+            date: at.date_naive(),
+            symbol: symbol.into(),
+            side: side.into(),
+            qty: 10.0,
+            avg_fill: 150.25,
+            pnl,
+        }
+    }
+
+    #[test]
+    fn trades_csv_has_the_documented_header_and_rounds_pnl_to_cents() {
+        let t = trade("AAPL", "sell", Some(12.3456));
+        let csv = trades_csv(&[&t]);
+        let mut lines = csv.lines();
+        assert_eq!(
+            lines.next(),
+            Some("date,symbol,side,qty,avg_fill,realized_pl")
+        );
+        assert_eq!(lines.next(), Some("2026-03-02,AAPL,sell,10,150.25,12.35"));
+        assert_eq!(lines.next(), None);
+    }
+
+    #[test]
+    fn trades_csv_leaves_pnl_empty_for_opening_trades_and_keeps_losses_signed() {
+        let open = trade("AAPL", "buy", None);
+        let loss = trade("TSLA", "sell", Some(-4.5));
+        let csv = trades_csv(&[&open, &loss]);
+        let rows: Vec<&str> = csv.lines().skip(1).collect();
+        assert_eq!(rows[0], "2026-03-02,AAPL,buy,10,150.25,");
+        assert_eq!(rows[1], "2026-03-02,TSLA,sell,10,150.25,-4.50");
+    }
+
+    #[test]
+    fn trades_csv_keeps_the_order_given_and_quotes_awkward_symbols() {
+        let a = trade("B,C", "buy", None);
+        let b = trade("AAPL", "buy", None);
+        let csv = trades_csv(&[&a, &b]);
+        let rows: Vec<&str> = csv.lines().skip(1).collect();
+        assert!(rows[0].contains("\"B,C\""), "{}", rows[0]);
+        assert!(rows[1].contains("AAPL"));
+    }
+
+    #[test]
+    fn trades_csv_of_nothing_is_just_the_header() {
+        assert_eq!(trades_csv(&[]), format!("{TRADES_CSV_HEADER}\n"));
+    }
+
+    #[test]
+    fn trades_path_is_prefixed_and_dated_to_the_second() {
+        let p = trades_path(Path::new("/snaps"), noon());
+        assert_eq!(
+            p,
+            Path::new("/snaps").join("trades_2026-11-30_09-05-07.csv")
+        );
+    }
+
+    #[test]
+    fn export_trades_writes_a_file_next_to_the_snapshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("nested");
+        let t = trade("AAPL", "sell", Some(5.0));
+        let path = export_trades(&cfg_in(&dir), &[&t], noon()).unwrap();
+        assert_eq!(path, dir.join("trades_2026-11-30_09-05-07.csv"));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, trades_csv(&[&t]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "account data is owner-only");
+        }
+    }
+
+    #[test]
+    fn export_trades_refuses_to_write_an_empty_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = export_trades(&cfg_in(tmp.path()), &[], noon()).unwrap_err();
+        assert!(err.to_string().contains("no trades"), "{err}");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn export_trades_reports_an_unwritable_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A file where the directory should be.
+        let blocker = tmp.path().join("file");
+        std::fs::write(&blocker, "x").unwrap();
+        let t = trade("AAPL", "buy", None);
+        assert!(export_trades(&cfg_in(&blocker.join("sub")), &[&t], noon()).is_err());
     }
 }

@@ -11,7 +11,13 @@ const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 /// The tab labels exactly as rendered by the `Tabs` widget in `dashboard::render_tabs`.
 /// Each tab renders as ` <label> ` (one leading/trailing space), width = label.len() + 2.
 /// Between tabs there is a `|` divider (1 col).
-const TAB_LABELS: &[&str] = &["1:Account", "2:Watchlist", "3:Positions", "4:Orders"];
+const TAB_LABELS: &[&str] = &[
+    "1:Account",
+    "2:Watchlist",
+    "3:Positions",
+    "4:Orders",
+    "5:History",
+];
 
 /// Returns `true` if (`col`, `row`) is inside `rect`.
 fn hit(rect: Rect, col: u16, row: u16) -> bool {
@@ -112,6 +118,7 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             Tab::Watchlist => app.watchlist_state.offset(),
             Tab::Positions => app.positions_state.offset(),
             Tab::Orders => app.orders_state.offset(),
+            Tab::History => app.history.table.offset(),
             Tab::Account => return,
         };
         let idx = data_row + offset;
@@ -138,6 +145,14 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 let len = app.filtered_orders().len();
                 if idx < len {
                     app.orders_state.select(Some(idx));
+                    true
+                } else {
+                    false
+                }
+            }
+            Tab::History => {
+                if idx < app.history.visible().len() {
+                    app.history.table.select(Some(idx));
                     true
                 } else {
                     false
@@ -657,5 +672,66 @@ mod tests {
         assert!(
             matches!(&app.modal, Some(Modal::OrderEntry(s)) if s.order_type == FullOrderType::TrailingStop)
         );
+    }
+
+    #[test]
+    fn click_tab_bar_switches_to_history() {
+        let mut app = make_test_app();
+        app.hit_areas.tab_bar = Rect::new(0, 0, 80, 1);
+        // " 1:Account |2:Watchlist |3:Positions |4:Orders |5:History": 11+1+13+1+13+1+10+1 = 51
+        super::handle_mouse(&mut app, left_click(56, 0));
+        assert_eq!(app.active_tab, Tab::History);
+    }
+
+    fn history_app() -> crate::app::App {
+        let mut app = make_test_app();
+        app.active_tab = Tab::History;
+        app.hit_areas.list_data_start_y = 3;
+        let mk = |id: &str, symbol: &str| {
+            let mut o = crate::app::test_helpers::make_order(id, "filled");
+            o.symbol = symbol.into();
+            o.filled_qty = "1".into();
+            o.filled_avg_price = Some("100".into());
+            o.filled_at = Some(format!("2026-03-0{id}T15:00:00Z"));
+            o
+        };
+        app.history
+            .set_orders(&[mk("1", "AAPL"), mk("2", "TSLA"), mk("3", "MSFT")], false);
+        app
+    }
+
+    #[test]
+    fn click_on_a_history_row_selects_it() {
+        let mut app = history_app();
+        super::handle_mouse(&mut app, left_click(5, 4));
+        assert_eq!(app.history.table.selected(), Some(1));
+    }
+
+    #[test]
+    fn click_below_the_last_history_row_is_ignored() {
+        let mut app = history_app();
+        super::handle_mouse(&mut app, left_click(5, 12));
+        assert_eq!(app.history.table.selected(), Some(0));
+    }
+
+    #[test]
+    fn click_on_a_history_row_respects_the_filter() {
+        let mut app = history_app();
+        app.history.symbol_filter = "AAPL".into();
+        app.history.clamp_selection();
+        super::handle_mouse(&mut app, left_click(5, 4));
+        assert_eq!(
+            app.history.table.selected(),
+            Some(0),
+            "only one row is shown"
+        );
+    }
+
+    #[test]
+    fn double_click_on_a_history_row_is_a_harmless_no_op() {
+        let mut app = history_app();
+        super::handle_mouse(&mut app, left_click(5, 3));
+        super::handle_mouse(&mut app, left_click(5, 3));
+        assert!(app.modal.is_none());
     }
 }

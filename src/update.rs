@@ -7,8 +7,8 @@ use crate::clipboard;
 use crate::commands::Command;
 use crate::events::{Event, StreamKind};
 use crate::input::{
-    handle_modal_key, handle_mouse, handle_orders_key, handle_positions_key, handle_search_key,
-    handle_watchlist_key,
+    handle_history_key, handle_modal_key, handle_mouse, handle_orders_key, handle_positions_key,
+    handle_search_key, handle_watchlist_key,
 };
 
 /// How long to wait before re-fetching intraday bars for an open symbol-detail modal.
@@ -40,6 +40,13 @@ pub fn update(app: &mut App, event: Event) {
             if app.orders_state.selected().is_none() && !app.orders.is_empty() {
                 app.orders_state.select(Some(0));
             }
+        }
+        Event::TradeHistoryLoaded { orders, truncated } => {
+            app.history.set_orders(&orders, truncated);
+        }
+        Event::TradeHistoryFailed(message) => {
+            tracing::warn!("Trade history load failed: {message}");
+            app.history.set_error(message);
         }
         Event::ClockUpdated(c) => app.clock = Some(c),
         Event::WatchlistsListed(lists) => app.set_watchlists(lists),
@@ -182,6 +189,27 @@ pub fn update(app: &mut App, event: Event) {
         }
         Event::Quit => app.should_quit = true,
     }
+
+    request_history_if_needed(app);
+}
+
+/// Ask for the closed orders when the History panel is showing and has none
+/// loaded, in flight or failed. Runs after every event, so a visit by any
+/// route (key, Tab, mouse) triggers the load, and a full command queue is
+/// retried on the next tick.
+fn request_history_if_needed(app: &mut App) {
+    if app.active_tab != Tab::History || !app.history.needs_fetch() {
+        return;
+    }
+    match app.command_tx.try_send(Command::FetchTradeHistory) {
+        Ok(()) => app.history.loading = true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            tracing::error!("command channel closed; command handler has stopped");
+            app.history
+                .set_error("command handler stopped — restart app".into());
+        }
+    }
 }
 
 /// Handle bracketed-paste text.
@@ -221,6 +249,12 @@ fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
         return;
     }
 
+    // An open trade-history filter prompt takes every key, like a text field.
+    if app.active_tab == Tab::History && app.history.prompt.is_some() {
+        handle_history_key(app, key);
+        return;
+    }
+
     // Global shortcuts
     match key.code {
         KeyCode::Char('q') => app.should_quit = true,
@@ -248,6 +282,10 @@ fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
             app.equity_chart_cursor = None;
             app.active_tab = Tab::Orders;
         }
+        KeyCode::Char('5') => {
+            app.equity_chart_cursor = None;
+            app.active_tab = Tab::History;
+        }
         KeyCode::Tab => {
             if app.active_tab != Tab::Account {
                 app.equity_chart_cursor = None;
@@ -261,6 +299,8 @@ fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
             app.active_tab = app.active_tab.prev();
         }
         KeyCode::Char('r') => {
+            // The closed-order history is not part of the poll; reload it on demand.
+            app.history.invalidate();
             app.push_transient_status("Refreshing…");
             app.refresh_notify.notify_one();
         }
@@ -305,7 +345,8 @@ fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
                 query: String::new(),
             });
         }
-        KeyCode::Char('/') if app.active_tab != Tab::Watchlist => {
+        // The Watchlist and History panels use '/' to filter their own rows.
+        KeyCode::Char('/') if !matches!(app.active_tab, Tab::Watchlist | Tab::History) => {
             app.modal = Some(Modal::GlobalSearch {
                 query: String::new(),
             });
@@ -333,6 +374,7 @@ fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) {
         Tab::Watchlist => handle_watchlist_key(app, key),
         Tab::Positions => handle_positions_key(app, key),
         Tab::Orders => handle_orders_key(app, key),
+        Tab::History => handle_history_key(app, key),
     }
 }
 
@@ -1173,7 +1215,7 @@ mod tests {
     fn key_backtab_cycles_backward() {
         let mut app = make_test_app();
         update(&mut app, key(KeyCode::BackTab));
-        assert_eq!(app.active_tab, Tab::Orders);
+        assert_eq!(app.active_tab, Tab::History);
     }
 
     #[test]
@@ -5053,5 +5095,271 @@ mod tests {
             Event::WatchlistUpdated(watchlist_with_id("anything", &["AAPL"])),
         );
         assert!(app.watchlist.is_some());
+    }
+
+    // ── Trade history panel (tab 5) ───────────────────────────────────────────
+
+    fn closed_order(
+        id: &str,
+        symbol: &str,
+        side: &str,
+        price: &str,
+        at: &str,
+    ) -> crate::types::Order {
+        crate::types::Order {
+            id: id.into(),
+            symbol: symbol.into(),
+            side: side.into(),
+            qty: Some("1".into()),
+            notional: None,
+            order_type: "market".into(),
+            limit_price: None,
+            status: "filled".into(),
+            submitted_at: Some(at.into()),
+            filled_at: Some(at.into()),
+            filled_qty: "1".into(),
+            filled_avg_price: Some(price.into()),
+            time_in_force: "day".into(),
+        }
+    }
+
+    #[test]
+    fn key_5_switches_to_history_from_any_tab_including_orders() {
+        let mut app = make_test_app();
+        update(&mut app, key(KeyCode::Char('5')));
+        assert_eq!(app.active_tab, Tab::History);
+        app.active_tab = Tab::Orders;
+        update(&mut app, key(KeyCode::Char('5')));
+        assert_eq!(app.active_tab, Tab::History);
+    }
+
+    #[test]
+    fn key_5_clears_the_equity_crosshair() {
+        let mut app = make_test_app();
+        app.equity_chart_cursor = Some(3);
+        update(&mut app, key(KeyCode::Char('5')));
+        assert_eq!(app.equity_chart_cursor, None);
+    }
+
+    #[test]
+    fn tab_key_reaches_history_from_orders() {
+        let mut app = make_test_app();
+        app.active_tab = Tab::Orders;
+        update(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.active_tab, Tab::History);
+        update(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.active_tab, Tab::Account);
+    }
+
+    #[test]
+    fn entering_history_requests_the_closed_orders_once() {
+        let (mut app, mut rx) = app_with_rx();
+        update(&mut app, key(KeyCode::Char('5')));
+        assert!(matches!(rx.try_recv(), Ok(Command::FetchTradeHistory)));
+        assert!(app.history.loading);
+        // Further events while the load is in flight must not queue another.
+        update(&mut app, Event::Tick);
+        update(&mut app, Event::Tick);
+        assert!(rx.try_recv().is_err(), "one request per load");
+    }
+
+    #[test]
+    fn other_tabs_never_request_the_history() {
+        let (mut app, mut rx) = app_with_rx();
+        update(&mut app, key(KeyCode::Char('3')));
+        update(&mut app, Event::Tick);
+        assert!(rx.try_recv().is_err());
+        assert!(!app.history.loading);
+    }
+
+    #[test]
+    fn arriving_by_mouse_also_requests_the_history() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let (mut app, mut rx) = app_with_rx();
+        app.hit_areas.tab_bar = ratatui::layout::Rect::new(0, 0, 80, 1);
+        // "5:History" is the fifth tab: 11+13+13+10 columns plus four dividers in.
+        update(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 56,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            }),
+        );
+        assert_eq!(app.active_tab, Tab::History);
+        assert!(matches!(rx.try_recv(), Ok(Command::FetchTradeHistory)));
+    }
+
+    #[test]
+    fn loaded_orders_become_trades_and_stop_the_loading_state() {
+        let (mut app, mut rx) = app_with_rx();
+        update(&mut app, key(KeyCode::Char('5')));
+        let _ = rx.try_recv();
+        update(
+            &mut app,
+            Event::TradeHistoryLoaded {
+                orders: vec![
+                    closed_order("1", "AAPL", "buy", "100", "2026-03-02T15:00:00Z"),
+                    closed_order("2", "AAPL", "sell", "110", "2026-03-03T15:00:00Z"),
+                ],
+                truncated: true,
+            },
+        );
+        assert!(app.history.loaded && !app.history.loading);
+        assert!(app.history.truncated);
+        assert_eq!(app.history.trades.len(), 2);
+        assert_eq!(app.history.trades[0].pnl, Some(10.0));
+        // Loaded: staying on the tab must not fetch again.
+        update(&mut app, Event::Tick);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_failed_load_is_not_retried_until_the_user_asks() {
+        let (mut app, mut rx) = app_with_rx();
+        update(&mut app, key(KeyCode::Char('5')));
+        let _ = rx.try_recv();
+        update(&mut app, Event::TradeHistoryFailed("boom".into()));
+        assert_eq!(app.history.error.as_deref(), Some("boom"));
+        assert!(!app.history.loading);
+        update(&mut app, Event::Tick);
+        assert!(rx.try_recv().is_err(), "no automatic retry loop");
+
+        update(&mut app, key(KeyCode::Char('r')));
+        assert!(app.history.error.is_none());
+        assert!(matches!(rx.try_recv(), Ok(Command::FetchTradeHistory)));
+    }
+
+    #[test]
+    fn r_on_the_history_tab_reloads_after_a_successful_load() {
+        let (mut app, mut rx) = app_with_rx();
+        update(&mut app, key(KeyCode::Char('5')));
+        let _ = rx.try_recv();
+        update(
+            &mut app,
+            Event::TradeHistoryLoaded {
+                orders: vec![],
+                truncated: false,
+            },
+        );
+        update(&mut app, key(KeyCode::Char('r')));
+        assert!(matches!(rx.try_recv(), Ok(Command::FetchTradeHistory)));
+    }
+
+    #[test]
+    fn r_on_another_tab_defers_the_reload_until_history_is_visited() {
+        let (mut app, mut rx) = app_with_rx();
+        app.history.set_orders(&[], false);
+        update(&mut app, key(KeyCode::Char('r')));
+        assert!(rx.try_recv().is_err(), "not on the History tab");
+        update(&mut app, key(KeyCode::Char('5')));
+        assert!(matches!(rx.try_recv(), Ok(Command::FetchTradeHistory)));
+    }
+
+    #[test]
+    fn a_full_command_queue_leaves_the_fetch_for_the_next_event() {
+        use crate::config::{AlpacaConfig, AlpacaEnv};
+        let (command_tx, mut rx) = tokio::sync::mpsc::channel(1);
+        command_tx.try_send(Command::FetchNews("X".into())).unwrap();
+        let (symbol_tx, _) = tokio::sync::watch::channel(vec![]);
+        let mut app = App::new(
+            AlpacaConfig {
+                base_url: "http://localhost".into(),
+                key: "k".into(),
+                secret: "s".into(),
+                env: AlpacaEnv::Paper,
+                dry_run: false,
+            },
+            crate::prefs::AppPrefs::default(),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            command_tx,
+            symbol_tx,
+        );
+        update(&mut app, key(KeyCode::Char('5')));
+        assert!(!app.history.loading, "nothing was sent");
+        assert!(app.history.error.is_none(), "a busy queue is not a failure");
+
+        let _ = rx.try_recv(); // the handler catches up
+        update(&mut app, Event::Tick);
+        assert!(app.history.loading);
+        assert!(matches!(rx.try_recv(), Ok(Command::FetchTradeHistory)));
+    }
+
+    #[test]
+    fn a_stopped_command_handler_is_reported_not_retried_forever() {
+        let mut app = make_test_app(); // its command receiver is already dropped
+        update(&mut app, key(KeyCode::Char('5')));
+        assert!(app
+            .history
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("command handler stopped")));
+        assert!(!app.history.needs_fetch());
+    }
+
+    #[test]
+    fn slash_on_history_opens_the_symbol_prompt_not_global_search() {
+        let (mut app, _rx) = app_with_rx();
+        app.active_tab = Tab::History;
+        app.history.set_orders(&[], false);
+        update(&mut app, key(KeyCode::Char('/')));
+        assert!(app.modal.is_none(), "global search must not open");
+        assert!(app.history.prompt.is_some());
+    }
+
+    #[test]
+    fn an_open_prompt_takes_every_key_including_global_shortcuts() {
+        let (mut app, _rx) = app_with_rx();
+        app.active_tab = Tab::History;
+        app.history.set_orders(&[], false);
+        update(&mut app, key(KeyCode::Char('/')));
+        for c in ['q', '?', 'T', '5', 'r'] {
+            update(&mut app, key(KeyCode::Char(c)));
+        }
+        assert!(!app.should_quit, "q is typed, not quit");
+        assert!(app.modal.is_none(), "? is typed, not help");
+        assert_eq!(app.history.prompt.as_ref().unwrap().input, "QT5R");
+        update(&mut app, key(KeyCode::Esc));
+        assert!(app.history.prompt.is_none());
+    }
+
+    #[test]
+    fn a_stale_prompt_does_not_capture_keys_on_other_tabs() {
+        let mut app = make_test_app();
+        app.history.prompt = Some(crate::history::HistoryPrompt {
+            filter: crate::history::HistoryFilter::Symbol,
+            input: String::new(),
+            error: None,
+        });
+        app.active_tab = Tab::Positions;
+        update(&mut app, key(KeyCode::Char('q')));
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn history_keys_reach_the_panel_handler() {
+        let (mut app, _rx) = app_with_rx();
+        app.active_tab = Tab::History;
+        app.history.set_orders(
+            &[
+                closed_order("1", "AAPL", "buy", "100", "2026-03-02T15:00:00Z"),
+                closed_order("2", "TSLA", "buy", "300", "2026-03-03T15:00:00Z"),
+            ],
+            false,
+        );
+        update(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.history.table.selected(), Some(1));
+        update(&mut app, key(KeyCode::Char('d')));
+        assert!(app.history.prompt.is_some());
+    }
+
+    #[test]
+    fn c_copies_nothing_when_no_history_row_is_selected() {
+        let (mut app, _rx) = app_with_rx();
+        app.active_tab = Tab::History;
+        app.history.set_orders(&[], false);
+        update(&mut app, key(KeyCode::Char('c')));
+        assert_eq!(app.current_status_text(), "No symbol selected");
     }
 }

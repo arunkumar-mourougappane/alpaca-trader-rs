@@ -2,6 +2,7 @@ pub mod account;
 pub mod charts;
 pub mod dashboard;
 pub mod formatting;
+pub mod history;
 pub mod modals;
 pub mod orders;
 pub mod positions;
@@ -53,6 +54,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             // Data rows begin after sub-tab bar (1) + top border (1) + header row (1).
             app.hit_areas.list_data_start_y = chunks[2].y + 3;
             orders::render(frame, chunks[2], app);
+        }
+        Tab::History => {
+            // Like Orders: a 1-row filter line, then the table block.
+            // Data rows begin after filter line (1) + top border (1) + header row (1).
+            app.hit_areas.list_data_start_y = chunks[2].y + 3;
+            history::render(frame, chunks[2], app);
         }
     }
 
@@ -132,6 +139,13 @@ mod tests {
     fn render_orders_tab_does_not_panic() {
         let mut app = make_test_app();
         app.active_tab = Tab::Orders;
+        render_app_to_string(&mut app);
+    }
+
+    #[test]
+    fn render_history_tab_does_not_panic() {
+        let mut app = make_test_app();
+        app.active_tab = Tab::History;
         render_app_to_string(&mut app);
     }
 

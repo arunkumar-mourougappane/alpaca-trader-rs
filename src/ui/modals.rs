@@ -82,7 +82,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
 
     let rows = vec![
         ("NAVIGATION", ""),
-        ("1/2/3/4 or Tab", "Switch panels"),
+        ("1-5 or Tab", "Switch panels"),
         ("j / k  or ↑/↓", "Move cursor"),
         ("g / G", "Top / Bottom"),
         (
@@ -98,14 +98,14 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
         ("A", "Set price alert (Watchlist)"),
         ("I / E", "Import / export symbols (Watchlist)"),
         ("[ / ]", "Previous / next watchlist (Watchlist)"),
-        ("d", "Remove symbol from watchlist"),
+        ("d", "Remove symbol (Watchlist) / date range (History)"),
         ("r", "Force refresh"),
-        ("/", "Search / filter watchlist"),
+        ("/", "Search watchlist / filter history by symbol"),
         ("s", "Cycle sort column (Positions / Orders)"),
         ("S", "Toggle sort direction ▲/▼ (Positions / Orders)"),
-        ("X", "Export positions to CSV (Positions)"),
+        ("X", "Export positions / trade history to CSV"),
         ("f", "Filter orders by symbol prefix"),
-        ("F", "Clear orders symbol filter"),
+        ("F", "Clear orders / trade history filters"),
         ("", ""),
         ("GLOBAL", ""),
         ("T", "Cycle theme (Default → Dark → High-contrast)"),

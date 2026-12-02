@@ -39,6 +39,25 @@ Files are named `YYYY-MM-DD_HH-MM-SS.csv` and have these columns, with amounts e
 timestamp,symbol,qty,market_value,avg_cost,unrealized_pl,unrealized_plpc,current_price
 ```
 
+### Trade history
+
+Press `X` on the History tab (`5`) to write the trades on screen to `trades_YYYY-MM-DD_HH-MM-SS.csv` in the same directory. Only the rows that pass the symbol and date filters are written, and nothing is written if there are none.
+
+```text
+date,symbol,side,qty,avg_fill,realized_pl
+```
+
+`realized_pl` is rounded to cents and left empty for trades that only opened or added to a position. Quantities and prices are parsed from Alpaca's decimal strings, so they are not byte-for-byte what the API returned.
+
+#### How realised P&L is derived
+
+Alpaca reports no P&L per order. The History tab matches fills against each other per symbol, first in, first out: a sell closes the oldest open long lots, a buy covers the oldest open short lots. A trade that closes part of a position shows the P&L of that part. Limits, all inherent to working from orders alone:
+
+- Only the closed orders Alpaca returned are matched, newest 10,000 at most. When more exist the panel warns that the oldest are not loaded, and a sell whose opening buy is older than that shows no P&L.
+- Share transfers, splits and other corporate actions are not orders, so they are not matched.
+- Fees and commissions are not included.
+- Filters narrow the table and the export, but P&L is always computed over the whole history, so a filtered row shows the same P&L as an unfiltered one.
+
 By default they go to `alpaca-trader/snapshots` under your data directory (`~/.local/share` on Linux, `~/Library/Application Support` on macOS, `%APPDATA%` on Windows). New files are readable by you only on Linux and macOS, since they hold account data. To change where they go, or to also take a snapshot whenever the app quits, edit the config file:
 
 ```toml

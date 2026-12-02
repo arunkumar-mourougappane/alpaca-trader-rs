@@ -36,6 +36,15 @@ pub enum Event {
     PositionsUpdated(Vec<Position>),
     /// Current orders from the REST poll.
     OrdersUpdated(Vec<Order>),
+    /// Every closed order Alpaca returned for the trade history panel, newest first.
+    TradeHistoryLoaded {
+        /// The closed orders.
+        orders: Vec<Order>,
+        /// `true` when more orders exist than the page cap allowed reading.
+        truncated: bool,
+    },
+    /// Loading the trade history failed; the message says why.
+    TradeHistoryFailed(String),
     /// Market clock state from the REST poll.
     ClockUpdated(MarketClock),
     /// Updated watchlist (after an add/remove command or periodic poll).
