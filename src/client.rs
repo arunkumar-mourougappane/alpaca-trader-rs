@@ -491,28 +491,44 @@ impl AlpacaClient {
 
     /// Fetch intraday 1-minute bars for a single symbol from the data API.
     ///
-    /// Returns bars for the current UTC calendar date, IEX feed, oldest first.
-    /// The caller converts the raw bars to sparkline-ready `u64` cent values.
+    /// Returns every bar for the current UTC calendar date, IEX feed, oldest
+    /// first, following `next_page_token` until the API has no more. Pre-market
+    /// and after-hours bars are included, so an active symbol exceeds a single
+    /// page. The caller converts the raw bars to sparkline-ready `u64` cent
+    /// values.
     pub async fn get_intraday_bars(&self, symbol: &str) -> Result<Vec<MinuteBar>> {
         use chrono::Utc;
         let today = Utc::now().format("%Y-%m-%d").to_string();
-        Ok(self
-            .http
-            .get(self.data_url(&format!("/stocks/{symbol}/bars")))
-            .query(&[
-                ("timeframe", "1Min"),
-                ("start", today.as_str()),
-                ("feed", "iex"),
-                ("limit", "400"),
-            ])
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /stocks/{symbol}/bars request failed")?
-            .json::<BarsResponse>()
-            .await
-            .context("GET /stocks/{symbol}/bars parse failed")?
-            .bars)
+        let mut all_bars: Vec<MinuteBar> = Vec::new();
+        let mut page_token: Option<String> = None;
+        loop {
+            let mut params: Vec<(&str, String)> = vec![
+                ("timeframe", "1Min".to_string()),
+                ("start", today.clone()),
+                ("feed", "iex".to_string()),
+                ("limit", "1000".to_string()),
+            ];
+            if let Some(ref token) = page_token {
+                params.push(("page_token", token.clone()));
+            }
+            let resp = self
+                .http
+                .get(self.data_url(&format!("/stocks/{symbol}/bars")))
+                .query(&params)
+                .headers(self.auth_headers()?)
+                .send()
+                .await
+                .context("GET /stocks/{symbol}/bars request failed")?
+                .json::<BarsResponse>()
+                .await
+                .context("GET /stocks/{symbol}/bars parse failed")?;
+            all_bars.extend(resp.bars);
+            match resp.next_page_token {
+                Some(token) => page_token = Some(token),
+                None => break,
+            }
+        }
+        Ok(all_bars)
     }
 
     /// Fetch OHLCV bars for `symbol` between `start` and `end` (RFC-3339 strings)
@@ -1114,6 +1130,116 @@ mod tests {
         let bars = client.get_intraday_bars("AAPL").await.unwrap();
         assert_eq!(bars.len(), 1);
         assert_eq!(bars[0].c, 195.5);
+    }
+
+    fn minute_bars(closes: std::ops::RangeInclusive<u32>) -> Vec<serde_json::Value> {
+        closes.map(|c| json!({"c": c as f64})).collect()
+    }
+
+    #[tokio::test]
+    async fn get_intraday_bars_follows_next_page_token_and_keeps_order() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param_is_missing("page_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": minute_bars(1..=3),
+                "next_page_token": "p2",
+                "symbol": "AAPL"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param("page_token", "p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": minute_bars(4..=5),
+                "next_page_token": "p3",
+                "symbol": "AAPL"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param("page_token", "p3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": minute_bars(6..=6),
+                "next_page_token": null,
+                "symbol": "AAPL"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let closes: Vec<f64> = client
+            .get_intraday_bars("AAPL")
+            .await
+            .unwrap()
+            .iter()
+            .map(|b| b.c)
+            .collect();
+        assert_eq!(closes, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    }
+
+    #[tokio::test]
+    async fn get_intraday_bars_single_page_makes_one_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param("timeframe", "1Min"))
+            .and(wiremock::matchers::query_param("feed", "iex"))
+            .and(wiremock::matchers::query_param_is_missing("page_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": minute_bars(1..=2),
+                "next_page_token": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        assert_eq!(client.get_intraday_bars("AAPL").await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn get_intraday_bars_asks_for_a_page_larger_than_the_old_400_cap() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param("limit", "1000"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"bars": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        client.get_intraday_bars("AAPL").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_intraday_bars_fails_when_a_later_page_fails() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param_is_missing("page_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": minute_bars(1..=2),
+                "next_page_token": "p2"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param("page_token", "p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        // A silently shortened series is the bug being fixed; fail loudly instead.
+        assert!(client.get_intraday_bars("AAPL").await.is_err());
     }
 
     #[tokio::test]

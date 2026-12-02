@@ -503,6 +503,18 @@ mod tests {
     }
 
     #[test]
+    fn bars_response_reads_the_next_page_token() {
+        let with: BarsResponse =
+            serde_json::from_str(r#"{"bars":[{"c":1.0}],"next_page_token":"abc"}"#).unwrap();
+        assert_eq!(with.next_page_token.as_deref(), Some("abc"));
+        let null: BarsResponse =
+            serde_json::from_str(r#"{"bars":[],"next_page_token":null}"#).unwrap();
+        assert_eq!(null.next_page_token, None);
+        let missing: BarsResponse = serde_json::from_str(r#"{"bars":[]}"#).unwrap();
+        assert_eq!(missing.next_page_token, None);
+    }
+
+    #[test]
     fn bars_response_still_rejects_a_wrong_type() {
         assert!(serde_json::from_str::<BarsResponse>(r#"{"bars":"none"}"#).is_err());
         assert!(serde_json::from_str::<BarsResponse>(r#"{"bars":[{"c":"x"}]}"#).is_err());
@@ -966,6 +978,9 @@ pub struct BarsResponse {
     /// Empty when the API returns `null` or omits the field.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub bars: Vec<MinuteBar>,
+    /// Opaque token to fetch the next page; `None` when all bars have been returned.
+    #[serde(default)]
+    pub next_page_token: Option<String>,
 }
 
 /// One news article from `GET /v1beta1/news`.
