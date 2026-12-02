@@ -2545,11 +2545,19 @@ mod tests {
 
     #[tokio::test]
     async fn network_failures_are_not_retried() {
+        // Nothing listens on port 1. How long a refused connection takes to
+        // report varies a lot by platform, so check the decision, not the clock.
         let client =
             AlpacaClient::new(paper_config("http://127.0.0.1:1".into())).with_retry_policy(fast());
-        let started = std::time::Instant::now();
-        assert!(matches!(client.get_account().await, Err(Error::Network(_))));
-        assert!(started.elapsed() < Duration::from_millis(20));
+        let err = client.get_account().await.unwrap_err();
+        assert!(matches!(err, Error::Network(_)), "{err:?}");
+        for retry in 0..3 {
+            assert_eq!(
+                client.retry_delay(&Method::GET, &err, retry, u64::MAX),
+                None,
+                "a network failure must not be retried (retry {retry})"
+            );
+        }
     }
 
     #[tokio::test]
