@@ -203,6 +203,7 @@ async fn process_message(tx: &Sender<Event>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::OrderId;
     use rust_decimal_macros::dec;
 
     fn trade_update_msg(event: &str, status: &str) -> String {
@@ -212,7 +213,7 @@ mod tests {
                 "data": {{
                     "event": "{event}",
                     "order": {{
-                        "id": "order-123",
+                        "id": "8df63954-fd4c-532f-a903-1bf0fb49c46a",
                         "symbol": "AAPL",
                         "side": "buy",
                         "qty": "10",
@@ -231,7 +232,7 @@ mod tests {
     fn parse_trade_update_fill() {
         let msg = trade_update_msg("fill", "filled");
         let (order, event_type) = parse_trade_update(&msg).expect("should parse");
-        assert_eq!(order.id, "order-123");
+        assert_eq!(order.id, OrderId::from_name("order-123"));
         assert_eq!(order.symbol, "AAPL");
         assert_eq!(order.status, "filled");
         assert_eq!(order.side, "buy");
@@ -271,6 +272,7 @@ mod integration {
     use super::*;
     use crate::config::AlpacaEnv;
     use crate::proxy::hermetic_prefs;
+    use crate::types::OrderId;
     use futures::SinkExt;
     use tokio::sync::mpsc;
     use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -308,7 +310,7 @@ mod integration {
             "data": {
                 "event": "fill",
                 "order": {
-                    "id": "order-abc",
+                    "id": "1c2b9173-c726-5506-a4ed-1a3ba087b9a0",
                     "symbol": "AAPL",
                     "side": "buy",
                     "qty": "5",
@@ -366,7 +368,7 @@ mod integration {
         .expect("timed out waiting for TradeUpdate")
         .expect("channel closed");
 
-        assert_eq!(order.id, "order-abc");
+        assert_eq!(order.id, OrderId::from_name("order-abc"));
         assert_eq!(order.symbol, "AAPL");
         assert_eq!(order.status, "filled");
     }

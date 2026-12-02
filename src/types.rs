@@ -24,6 +24,85 @@ pub fn format_cents(d: Decimal) -> String {
     }
 }
 
+/// Define an ID type wrapping a [`uuid::Uuid`].
+///
+/// Order, watchlist and asset IDs are all UUIDs on the wire, but they are
+/// different things: each gets its own type so one cannot be passed where
+/// another belongs. They serialise as the plain hyphenated UUID string.
+macro_rules! typed_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default,
+            Serialize, Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(uuid::Uuid);
+
+        impl $name {
+            /// Wrap an existing UUID.
+            pub fn new(id: uuid::Uuid) -> Self {
+                Self(id)
+            }
+
+            /// The underlying UUID.
+            pub fn as_uuid(&self) -> uuid::Uuid {
+                self.0
+            }
+
+            /// A stable ID derived from `name` (a version-5 UUID), the same
+            /// every time. For fixtures and tests that need readable,
+            /// repeatable IDs; Alpaca assigns real ones.
+            pub fn from_name(name: &str) -> Self {
+                Self(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes()))
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.hyphenated().fmt(f)
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = uuid::Error;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                uuid::Uuid::parse_str(s.trim()).map(Self)
+            }
+        }
+
+        impl From<uuid::Uuid> for $name {
+            fn from(id: uuid::Uuid) -> Self {
+                Self(id)
+            }
+        }
+    };
+}
+
+typed_id! {
+    /// The ID Alpaca assigns to an order.
+    OrderId
+}
+typed_id! {
+    /// The ID Alpaca assigns to a watchlist.
+    WatchlistId
+}
+typed_id! {
+    /// The ID Alpaca assigns to an asset.
+    AssetId
+}
+
+/// A stable UUID string derived from `name`, the same every time. For
+/// fixtures and tests that need readable, repeatable IDs in JSON; it is what
+/// each ID type's `from_name` uses, so `OrderId::from_name("x")` serialises as
+/// `fixture_uuid("x")`.
+pub fn fixture_uuid(name: &str) -> String {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, name.as_bytes())
+        .hyphenated()
+        .to_string()
+}
+
 /// serde for money amounts as [`Decimal`].
 ///
 /// Alpaca sends amounts as JSON strings (`"150.00"`), so they are read
@@ -220,7 +299,7 @@ mod tests {
     #[test]
     fn order_notional_qty_null() {
         let json = r#"{
-            "id": "abc",
+            "id": "7697a46f-b283-5da3-8e7c-62c11c03dd9e",
             "symbol": "AAPL",
             "side": "buy",
             "qty": null,
@@ -240,7 +319,7 @@ mod tests {
     #[test]
     fn order_filled_avg_price_deserializes() {
         let json = r#"{
-            "id": "xyz",
+            "id": "e3d9bc35-d4ba-5ca4-bc0b-71c4b86de45f",
             "symbol": "TSLA",
             "side": "buy",
             "qty": "5",
@@ -257,7 +336,7 @@ mod tests {
 
     #[test]
     fn watchlist_empty_assets_default() {
-        let json = r#"{"id": "wl1", "name": "Test"}"#;
+        let json = r#"{"id": "6c25a62a-4cc7-560f-8a63-611993eaad9a", "name": "Test"}"#;
         let wl: Watchlist = serde_json::from_str(json).unwrap();
         assert!(wl.assets.is_empty());
     }
@@ -574,9 +653,9 @@ mod tests {
     #[test]
     fn watchlist_news_and_portfolio_history_accept_null_missing_and_empty() {
         for body in [
-            r#"{"id":"i","name":"n","assets":null}"#,
-            r#"{"id":"i","name":"n"}"#,
-            r#"{"id":"i","name":"n","assets":[]}"#,
+            r#"{"id":"83c90a1b-b3c9-51d1-b278-7ccf7b97387e","name":"n","assets":null}"#,
+            r#"{"id":"83c90a1b-b3c9-51d1-b278-7ccf7b97387e","name":"n"}"#,
+            r#"{"id":"83c90a1b-b3c9-51d1-b278-7ccf7b97387e","name":"n","assets":[]}"#,
         ] {
             let w: Watchlist = serde_json::from_str(body).unwrap();
             assert!(w.assets.is_empty(), "{body}");
@@ -799,6 +878,95 @@ mod tests {
         assert_eq!(format_cents(dec!(-0.004)), "0.00");
         assert_eq!(format_cents(dec!(0)), "0.00");
     }
+
+    // ── typed IDs ────────────────────────────────────────────────────────────
+
+    const UUID: &str = "904837e3-3b76-47ec-b432-046db621571b";
+
+    #[test]
+    fn an_id_parses_displays_and_serialises_as_the_plain_uuid() {
+        let id: OrderId = UUID.parse().unwrap();
+        assert_eq!(id.to_string(), UUID);
+        assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{UUID}\""));
+        assert_eq!(
+            serde_json::from_str::<OrderId>(&format!("\"{UUID}\"")).unwrap(),
+            id
+        );
+    }
+
+    #[test]
+    fn an_id_always_prints_lowercase_and_hyphenated() {
+        let id: WatchlistId = "904837E3-3B76-47EC-B432-046DB621571B".parse().unwrap();
+        assert_eq!(id.to_string(), UUID);
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_ignored_when_parsing_an_id() {
+        let id: AssetId = format!("  {UUID}\n").parse().unwrap();
+        assert_eq!(id.to_string(), UUID);
+    }
+
+    #[test]
+    fn a_string_that_is_not_a_uuid_is_not_an_id() {
+        for bad in [
+            "",
+            "ord-1",
+            "904837e3",
+            "904837e3-3b76-47ec-b432-046db621571",
+            "not a uuid",
+        ] {
+            assert!(bad.parse::<OrderId>().is_err(), "{bad:?}");
+            assert!(serde_json::from_str::<OrderId>(&format!("\"{bad}\"")).is_err());
+        }
+        assert!(serde_json::from_str::<OrderId>("123").is_err());
+        assert!(serde_json::from_str::<OrderId>("null").is_err());
+    }
+
+    #[test]
+    fn from_name_is_stable_and_distinguishes_names() {
+        assert_eq!(OrderId::from_name("a"), OrderId::from_name("a"));
+        assert_ne!(OrderId::from_name("a"), OrderId::from_name("b"));
+        assert_eq!(OrderId::from_name("a").to_string(), fixture_uuid("a"));
+        assert_eq!(WatchlistId::from_name("a").to_string(), fixture_uuid("a"));
+    }
+
+    #[test]
+    fn an_id_converts_to_and_from_a_uuid() {
+        let u = uuid::Uuid::parse_str(UUID).unwrap();
+        let id = OrderId::from(u);
+        assert_eq!(id, OrderId::new(u));
+        assert_eq!(id.as_uuid(), u);
+    }
+
+    #[test]
+    fn ids_are_copy_hashable_and_ordered_for_use_as_map_keys() {
+        let a = OrderId::from_name("a");
+        let b = a;
+        let mut set = std::collections::HashSet::new();
+        set.insert(a);
+        assert!(set.contains(&b));
+        let mut v = [OrderId::from_name("y"), OrderId::from_name("x")];
+        v.sort();
+        assert!(v[0] <= v[1]);
+    }
+
+    #[test]
+    fn an_order_with_a_garbage_id_fails_to_decode() {
+        let json = r#"{"id":"ord-1","symbol":"AAPL","side":"buy","order_type":"market",
+            "status":"new","filled_qty":"0","time_in_force":"day"}"#;
+        let err = serde_json::from_str::<Order>(json).unwrap_err();
+        assert!(err.to_string().contains("invalid"), "{err}");
+    }
+
+    #[test]
+    fn ids_in_each_type_decode_into_their_own_type() {
+        let w: Watchlist =
+            serde_json::from_str(&format!(r#"{{"id":"{UUID}","name":"n"}}"#)).unwrap();
+        assert_eq!(w.id.to_string(), UUID);
+        let s: WatchlistSummary =
+            serde_json::from_str(&format!(r#"{{"id":"{UUID}","name":"n"}}"#)).unwrap();
+        assert_eq!(s.id, w.id);
+    }
 }
 
 /// Snapshot of account balances and status from `GET /account`.
@@ -877,7 +1045,7 @@ pub struct Position {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Order {
     /// Unique order ID assigned by Alpaca.
-    pub id: String,
+    pub id: OrderId,
     /// Ticker symbol the order is for.
     pub symbol: String,
     /// Order direction: `"buy"` or `"sell"`.
@@ -1185,8 +1353,8 @@ pub struct Quote {
 /// [`AlpacaClient::get_watchlist`]: crate::client::AlpacaClient::get_watchlist
 #[derive(Debug, Clone, Deserialize)]
 pub struct WatchlistSummary {
-    /// Unique watchlist identifier (UUID).
-    pub id: String,
+    /// Unique watchlist identifier.
+    pub id: WatchlistId,
     /// Human-readable watchlist name.
     pub name: String,
 }
@@ -1194,8 +1362,8 @@ pub struct WatchlistSummary {
 /// Full watchlist including its constituent assets.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Watchlist {
-    /// Unique watchlist identifier (UUID).
-    pub id: String,
+    /// Unique watchlist identifier.
+    pub id: WatchlistId,
     /// Human-readable watchlist name.
     pub name: String,
     /// Ordered list of assets in this watchlist; empty when the API sends
@@ -1207,8 +1375,8 @@ pub struct Watchlist {
 /// An individual asset returned inside a [`Watchlist`] or from `GET /assets`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Asset {
-    /// Unique asset identifier (UUID).
-    pub id: String,
+    /// Unique asset identifier.
+    pub id: AssetId,
     /// Ticker symbol (e.g., `"AAPL"`).
     pub symbol: String,
     /// Full company or asset name.

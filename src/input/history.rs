@@ -107,6 +107,7 @@ pub(crate) fn handle_history_key(app: &mut App, key: KeyEvent) {
 
 #[cfg(test)]
 mod tests {
+    use crate::types::OrderId;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use rust_decimal_macros::dec;
 
@@ -127,7 +128,7 @@ mod tests {
 
     fn order(id: &str, symbol: &str, side: &str, price: &str, at: &str) -> Order {
         Order {
-            id: id.into(),
+            id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: side.into(),
             qty: Some(dec!(1)),

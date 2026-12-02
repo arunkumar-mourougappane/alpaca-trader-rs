@@ -64,10 +64,7 @@ pub fn update(app: &mut App, event: Event) {
         // An update for a list other than the active one is a poll that was
         // already in flight when the user cycled away; drop it.
         Event::WatchlistUpdated(w)
-            if app
-                .active_watchlist_id
-                .as_deref()
-                .is_some_and(|active| active != w.id) => {}
+            if app.active_watchlist_id.is_some_and(|active| active != w.id) => {}
         Event::WatchlistUpdated(w) => {
             // Push new symbol list to the market stream for resubscription
             let symbols: Vec<String> = w.assets.iter().map(|a| a.symbol.clone()).collect();
@@ -591,6 +588,7 @@ mod tests {
     use crate::commands::Command;
     use crate::events::{Event, StreamKind};
     use crate::types::{AccountInfo, MarketClock, Order, Quote};
+    use crate::types::{AssetId, OrderId, WatchlistId};
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
@@ -727,7 +725,7 @@ mod tests {
         let mut app = make_test_app();
         app.orders = vec![make_order("o1", "accepted")];
         let updated = Order {
-            id: "o1".into(),
+            id: OrderId::from_name("o1"),
             status: "filled".into(),
             ..make_order("o1", "filled")
         };
@@ -754,7 +752,7 @@ mod tests {
             },
         );
         assert_eq!(app.orders.len(), 2);
-        assert_eq!(app.orders[0].id, "o2");
+        assert_eq!(app.orders[0].id, OrderId::from_name("o2"));
     }
 
     #[test]
@@ -1977,7 +1975,7 @@ mod tests {
         app.active_tab = Tab::Orders;
         app.modal = Some(Modal::Confirm {
             message: "Cancel?".into(),
-            action: ConfirmAction::CancelOrder("order-xyz".into()),
+            action: ConfirmAction::CancelOrder(OrderId::from_name("order-xyz")),
             confirmed: false,
         });
 
@@ -1986,7 +1984,7 @@ mod tests {
         assert!(app.modal.is_none());
         let cmd = cmd_rx.try_recv().expect("command should be sent");
         assert!(
-            matches!(cmd, Command::CancelOrder(id) if id == "order-xyz"),
+            matches!(cmd, Command::CancelOrder(id) if id == OrderId::from_name("order-xyz")),
             "expected CancelOrder command"
         );
     }
@@ -1996,7 +1994,7 @@ mod tests {
         let (mut app, mut cmd_rx) = app_with_rx();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "TLRY".into(),
-            watchlist_id: "wl-id".into(),
+            watchlist_id: WatchlistId::from_name("wl-id"),
         });
 
         update(&mut app, key(KeyCode::Char('y')));
@@ -2014,7 +2012,7 @@ mod tests {
         let (mut app, mut cmd_rx) = app_with_rx();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "AAPL".into(),
-            watchlist_id: "wl-id".into(),
+            watchlist_id: WatchlistId::from_name("wl-id"),
         });
 
         update(&mut app, key(KeyCode::Enter));
@@ -2032,7 +2030,7 @@ mod tests {
         let (mut app, mut cmd_rx) = app_with_rx();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "AAPL".into(),
-            watchlist_id: "wl-id".into(),
+            watchlist_id: WatchlistId::from_name("wl-id"),
         });
 
         update(&mut app, key(KeyCode::Char('n')));
@@ -2052,7 +2050,7 @@ mod tests {
         let (mut app, mut cmd_rx) = app_with_rx();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "AAPL".into(),
-            watchlist_id: "wl-id".into(),
+            watchlist_id: WatchlistId::from_name("wl-id"),
         });
 
         update(&mut app, key(KeyCode::Esc));
@@ -2090,7 +2088,7 @@ mod tests {
         let (mut app, mut cmd_rx) = app_with_rx();
         app.modal = Some(Modal::ConfirmRemoveWatchlist {
             symbol: "AAPL".into(),
-            watchlist_id: "wl-id".into(),
+            watchlist_id: WatchlistId::from_name("wl-id"),
         });
 
         // Press an unrecognized key — modal should stay open and no command sent
@@ -2111,7 +2109,7 @@ mod tests {
         let (mut app, mut cmd_rx) = app_with_rx();
         app.modal = Some(Modal::AddSymbol {
             input: "NVDA".into(),
-            watchlist_id: "wl-id".into(),
+            watchlist_id: WatchlistId::from_name("wl-id"),
         });
 
         update(&mut app, key(KeyCode::Enter));
@@ -2129,7 +2127,7 @@ mod tests {
         let (mut app, mut cmd_rx) = app_with_rx();
         app.modal = Some(Modal::AddSymbol {
             input: String::new(),
-            watchlist_id: "wl-id".into(),
+            watchlist_id: WatchlistId::from_name("wl-id"),
         });
 
         update(&mut app, key(KeyCode::Enter));
@@ -2371,7 +2369,7 @@ mod tests {
         // Fill the channel
         let _ = app
             .command_tx
-            .try_send(Command::CancelOrder("dummy".into()));
+            .try_send(Command::CancelOrder(OrderId::from_name("dummy")));
 
         // Now trigger another command via update() — should hit TrySendError::Full
         use crate::app::{OrderEntryState, OrderField};
@@ -2470,7 +2468,7 @@ mod tests {
 
         let (mut app, _rx) = app_with_capacity(4);
         let make_asset = |sym: &str| Asset {
-            id: sym.to_string(),
+            id: AssetId::from_name(sym),
             symbol: sym.to_string(),
             name: sym.to_string(),
             exchange: "NASDAQ".to_string(),
@@ -2481,7 +2479,7 @@ mod tests {
             easy_to_borrow: false,
         };
         app.watchlist = Some(Watchlist {
-            id: "wl1".to_string(),
+            id: WatchlistId::from_name("wl1"),
             name: "Test".to_string(),
             assets: vec![make_asset("AAPL"), make_asset("GOOG")],
         });
@@ -2674,7 +2672,7 @@ mod tests {
         use crate::types::Watchlist;
         let (mut app, mut cmd_rx) = app_with_rx();
         app.watchlist = Some(Watchlist {
-            id: "wl-1".into(),
+            id: WatchlistId::from_name("wl-1"),
             name: "Primary".into(),
             assets: vec![],
         });
@@ -2689,7 +2687,7 @@ mod tests {
         let cmd = cmd_rx.try_recv().expect("AddToWatchlist command expected");
         assert!(
             matches!(cmd, Command::AddToWatchlist { watchlist_id, symbol }
-                if watchlist_id == "wl-1" && symbol == "AAPL")
+                if watchlist_id == WatchlistId::from_name("wl-1") && symbol == "AAPL")
         );
     }
 
@@ -2698,7 +2696,7 @@ mod tests {
         use crate::types::{Asset, Watchlist};
         let (mut app, mut cmd_rx) = app_with_rx();
         let asset = Asset {
-            id: "asset-1".into(),
+            id: AssetId::from_name("asset-1"),
             symbol: "AAPL".into(),
             name: "Apple Inc.".into(),
             exchange: "NASDAQ".into(),
@@ -2709,7 +2707,7 @@ mod tests {
             easy_to_borrow: true,
         };
         app.watchlist = Some(Watchlist {
-            id: "wl-1".into(),
+            id: WatchlistId::from_name("wl-1"),
             name: "Primary".into(),
             assets: vec![asset],
         });
@@ -2720,7 +2718,7 @@ mod tests {
             .expect("RemoveFromWatchlist command expected");
         assert!(
             matches!(cmd, Command::RemoveFromWatchlist { watchlist_id, symbol }
-                if watchlist_id == "wl-1" && symbol == "AAPL")
+                if watchlist_id == WatchlistId::from_name("wl-1") && symbol == "AAPL")
         );
     }
 
@@ -4852,7 +4850,7 @@ mod tests {
                     added: 2,
                     duplicates: 2,
                     invalid: 1,
-                } if watchlist_id == "11111111-1111-1111-1111-111111111111"
+                } if *watchlist_id == crate::app::test_helpers::test_watchlist_id()
                     && name == "Test"
                     && symbols.iter().eq(["AAPL", "TSLA", "GOOG"].iter())
             ),
@@ -4912,7 +4910,7 @@ mod tests {
         let (mut app, mut cmd_rx) = import_app(&[]);
         app.modal = Some(Modal::AddSymbol {
             input: String::new(),
-            watchlist_id: "wl".into(),
+            watchlist_id: WatchlistId::from_name("wl"),
         });
         update(&mut app, Event::Paste("tsla".into()));
         assert!(matches!(
@@ -5012,14 +5010,14 @@ mod tests {
 
     fn list_summary(id: &str, name: &str) -> crate::types::WatchlistSummary {
         crate::types::WatchlistSummary {
-            id: id.into(),
+            id: WatchlistId::from_name(id),
             name: name.into(),
         }
     }
 
     fn watchlist_with_id(id: &str, symbols: &[&str]) -> crate::types::Watchlist {
         let mut wl = make_watchlist(symbols);
-        wl.id = id.into();
+        wl.id = WatchlistId::from_name(id);
         wl
     }
 
@@ -5037,19 +5035,19 @@ mod tests {
     fn watchlists_listed_event_records_the_lists_and_activates_the_first() {
         let app = app_on_watchlist_tab(&[("a", "Alpha"), ("b", "Beta")]);
         assert_eq!(app.watchlists.len(), 2);
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("a"));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("a")));
     }
 
     #[test]
     fn right_bracket_shows_the_next_watchlist_and_left_bracket_the_previous() {
         let mut app = app_on_watchlist_tab(&[("a", "Alpha"), ("b", "Beta"), ("c", "Gamma")]);
         update(&mut app, key(KeyCode::Char(']')));
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("b"));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("b")));
         update(&mut app, key(KeyCode::Char('[')));
         update(&mut app, key(KeyCode::Char('[')));
         assert_eq!(
-            app.active_watchlist_id.as_deref(),
-            Some("c"),
+            app.active_watchlist_id,
+            Some(WatchlistId::from_name("c")),
             "wraps backwards"
         );
     }
@@ -5059,7 +5057,7 @@ mod tests {
         let mut app = app_on_watchlist_tab(&[("a", "Alpha"), ("b", "Beta")]);
         app.active_tab = Tab::Positions;
         update(&mut app, key(KeyCode::Char(']')));
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("a"));
+        assert_eq!(app.active_watchlist_id, Some(WatchlistId::from_name("a")));
     }
 
     #[test]
@@ -5075,7 +5073,10 @@ mod tests {
             app.watchlist.is_some(),
             "single list behaves exactly as before"
         );
-        assert_eq!(app.active_watchlist_id.as_deref(), Some("only"));
+        assert_eq!(
+            app.active_watchlist_id,
+            Some(WatchlistId::from_name("only"))
+        );
     }
 
     #[test]
@@ -5097,7 +5098,10 @@ mod tests {
             Event::WatchlistUpdated(watchlist_with_id("b", &["TSLA", "NVDA"])),
         );
 
-        assert_eq!(app.watchlist.as_ref().map(|w| w.id.as_str()), Some("b"));
+        assert_eq!(
+            app.watchlist.as_ref().map(|w| w.id),
+            Some(WatchlistId::from_name("b"))
+        );
         assert_eq!(app.watchlist_state.selected(), Some(0));
         assert_eq!(*symbol_rx.borrow(), vec!["TSLA", "NVDA"]);
     }
@@ -5143,7 +5147,7 @@ mod tests {
         at: &str,
     ) -> crate::types::Order {
         crate::types::Order {
-            id: id.into(),
+            id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: side.into(),
             qty: Some(dec!(1)),

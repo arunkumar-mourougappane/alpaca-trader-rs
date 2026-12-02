@@ -12,8 +12,8 @@ use crate::prefs::ProxySection;
 use crate::retry::{parse_retry_after, random_u64, RetryPolicy};
 use crate::types::{
     AccountInfo, Asset, BarsResponse, HistoricalBar, HistoricalBarsResponse, MarketClock,
-    MinuteBar, NewsArticle, NewsResponse, Order, OrderRequest, PortfolioHistory, Position,
-    Snapshot, Watchlist, WatchlistSummary,
+    MinuteBar, NewsArticle, NewsResponse, Order, OrderId, OrderRequest, PortfolioHistory, Position,
+    Snapshot, Watchlist, WatchlistId, WatchlistSummary,
 };
 
 /// No query string.
@@ -367,7 +367,7 @@ impl AlpacaClient {
                 .next_back();
             let before = orders.len();
             for order in page {
-                if seen.insert(order.id.clone()) {
+                if seen.insert(order.id) {
                     orders.push(order);
                 }
             }
@@ -398,7 +398,19 @@ impl AlpacaClient {
     }
 
     /// Cancel an open order by its ID (`DELETE /orders/{id}`).
-    pub async fn cancel_order(&self, id: &str) -> Result<()> {
+    ///
+    /// The ID is an [`OrderId`], so a watchlist or asset ID cannot be passed by
+    /// mistake:
+    ///
+    /// ```compile_fail
+    /// use alpaca_trader_rs::{client::AlpacaClient, types::WatchlistId};
+    ///
+    /// async fn wrong(client: &AlpacaClient, watchlist: WatchlistId) {
+    ///     // error[E0308]: expected `OrderId`, found `WatchlistId`
+    ///     let _ = client.cancel_order(watchlist).await;
+    /// }
+    /// ```
+    pub async fn cancel_order(&self, id: OrderId) -> Result<()> {
         self.send(
             Method::DELETE,
             self.url(&format!("/orders/{}", id)),
@@ -412,7 +424,7 @@ impl AlpacaClient {
     /// Fetch a single order by its Alpaca order ID (`GET /orders/{id}`).
     ///
     /// Returns the current state of the order including fill details.
-    pub async fn get_order(&self, id: &str) -> Result<Order> {
+    pub async fn get_order(&self, id: OrderId) -> Result<Order> {
         self.fetch(
             Method::GET,
             self.url(&format!("/orders/{}", id)),
@@ -441,7 +453,7 @@ impl AlpacaClient {
     }
 
     /// Fetch a watchlist including its full asset list (`GET /watchlists/{id}`).
-    pub async fn get_watchlist(&self, id: &str) -> Result<Watchlist> {
+    pub async fn get_watchlist(&self, id: WatchlistId) -> Result<Watchlist> {
         self.fetch(
             Method::GET,
             self.url(&format!("/watchlists/{}", id)),
@@ -454,7 +466,7 @@ impl AlpacaClient {
     /// Add a symbol to a watchlist (`POST /watchlists/{id}`).
     ///
     /// Returns the updated [`Watchlist`] with the new symbol included.
-    pub async fn add_to_watchlist(&self, id: &str, symbol: &str) -> Result<Watchlist> {
+    pub async fn add_to_watchlist(&self, id: WatchlistId, symbol: &str) -> Result<Watchlist> {
         let body = serde_json::json!({ "symbol": symbol });
         self.fetch(
             Method::POST,
@@ -468,7 +480,7 @@ impl AlpacaClient {
     /// Remove a symbol from a watchlist (`DELETE /watchlists/{id}/{symbol}`).
     ///
     /// Returns the updated [`Watchlist`] with the symbol removed.
-    pub async fn remove_from_watchlist(&self, id: &str, symbol: &str) -> Result<Watchlist> {
+    pub async fn remove_from_watchlist(&self, id: WatchlistId, symbol: &str) -> Result<Watchlist> {
         self.fetch(
             Method::DELETE,
             self.url(&format!("/watchlists/{}/{}", id, symbol)),
@@ -499,7 +511,7 @@ impl AlpacaClient {
     /// Returns the updated [`Watchlist`].
     pub async fn replace_watchlist(
         &self,
-        id: &str,
+        id: WatchlistId,
         name: Option<&str>,
         symbols: &[&str],
     ) -> Result<Watchlist> {
@@ -682,6 +694,7 @@ impl AlpacaClient {
 mod tests {
     use super::*;
     use crate::config::{AlpacaConfig, AlpacaEnv};
+    use crate::types::{OrderId, WatchlistId};
     use rust_decimal_macros::dec;
     use serde_json::json;
     use std::time::Duration;
@@ -870,7 +883,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/orders"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "ord-1", "symbol": "AAPL", "side": "buy",
+                "id": crate::types::fixture_uuid("ord-1"), "symbol": "AAPL", "side": "buy",
                 "order_type": "market", "status": "accepted",
                 "filled_qty": "0", "time_in_force": "day"
             })))
@@ -897,22 +910,31 @@ mod tests {
     async fn cancel_order_succeeds_on_204() {
         let server = MockServer::start().await;
         Mock::given(method("DELETE"))
-            .and(path("/orders/order-abc"))
+            .and(path(format!(
+                "/orders/{}",
+                crate::types::fixture_uuid("order-abc")
+            )))
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
             .await;
 
         let client = AlpacaClient::new(paper_config(server.uri()));
-        client.cancel_order("order-abc").await.unwrap();
+        client
+            .cancel_order(OrderId::from_name("order-abc"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn get_order_returns_order_with_fill_details() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/orders/ord-fill-1"))
+            .and(path(format!(
+                "/orders/{}",
+                crate::types::fixture_uuid("ord-fill-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "ord-fill-1",
+                "id": crate::types::fixture_uuid("ord-fill-1"),
                 "symbol": "AAPL",
                 "side": "buy",
                 "order_type": "limit",
@@ -926,9 +948,12 @@ mod tests {
             .await;
 
         let client = AlpacaClient::new(paper_config(server.uri()));
-        let order = client.get_order("ord-fill-1").await.unwrap();
+        let order = client
+            .get_order(OrderId::from_name("ord-fill-1"))
+            .await
+            .unwrap();
 
-        assert_eq!(order.id, "ord-fill-1");
+        assert_eq!(order.id, OrderId::from_name("ord-fill-1"));
         assert_eq!(order.symbol, "AAPL");
         assert_eq!(order.status, "filled");
         assert_eq!(order.filled_qty, dec!(10));
@@ -940,9 +965,12 @@ mod tests {
     async fn get_order_hits_correct_path() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/orders/specific-order-id"))
+            .and(path(format!(
+                "/orders/{}",
+                crate::types::fixture_uuid("specific-order-id")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "specific-order-id",
+                "id": crate::types::fixture_uuid("specific-order-id"),
                 "symbol": "TSLA",
                 "side": "sell",
                 "order_type": "market",
@@ -954,28 +982,40 @@ mod tests {
             .await;
 
         let client = AlpacaClient::new(paper_config(server.uri()));
-        let order = client.get_order("specific-order-id").await.unwrap();
-        assert_eq!(order.id, "specific-order-id");
+        let order = client
+            .get_order(OrderId::from_name("specific-order-id"))
+            .await
+            .unwrap();
+        assert_eq!(order.id, OrderId::from_name("specific-order-id"));
     }
 
     #[tokio::test]
     async fn get_order_returns_error_on_bad_json() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/orders/ord-bad"))
+            .and(path(format!(
+                "/orders/{}",
+                crate::types::fixture_uuid("ord-bad")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
             .mount(&server)
             .await;
 
         let client = AlpacaClient::new(paper_config(server.uri()));
-        let err = client.get_order("ord-bad").await.unwrap_err();
+        let err = client
+            .get_order(OrderId::from_name("ord-bad"))
+            .await
+            .unwrap_err();
         assert!(matches!(err, Error::Decode { .. }), "{err:?}");
     }
 
     #[tokio::test]
     async fn get_order_returns_error_on_request_failure() {
         let client = AlpacaClient::new(paper_config("http://127.0.0.1:1".into()));
-        let err = client.get_order("ord-x").await.unwrap_err();
+        let err = client
+            .get_order(OrderId::from_name("ord-x"))
+            .await
+            .unwrap_err();
         assert!(matches!(err, Error::Network(_)), "{err:?}");
     }
 
@@ -1004,7 +1044,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"id": "wl-1", "name": "My List"}
+                {"id": crate::types::fixture_uuid("wl-1"), "name": "My List"}
             ])))
             .mount(&server)
             .await;
@@ -1019,15 +1059,21 @@ mod tests {
     async fn get_watchlist_parses_response() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/watchlists/wl-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-1", "name": "My List", "assets": []
+                "id": crate::types::fixture_uuid("wl-1"), "name": "My List", "assets": []
             })))
             .mount(&server)
             .await;
 
         let client = AlpacaClient::new(live_config(server.uri()));
-        let wl = client.get_watchlist("wl-1").await.unwrap();
+        let wl = client
+            .get_watchlist(WatchlistId::from_name("wl-1"))
+            .await
+            .unwrap();
         assert_eq!(wl.name, "My List");
         assert!(wl.assets.is_empty());
     }
@@ -1036,11 +1082,14 @@ mod tests {
     async fn add_to_watchlist_returns_updated_watchlist() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/watchlists/wl-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-1", "name": "My List",
+                "id": crate::types::fixture_uuid("wl-1"), "name": "My List",
                 "assets": [{
-                    "id": "a-1", "symbol": "AAPL", "name": "Apple Inc.",
+                    "id": crate::types::fixture_uuid("a-1"), "symbol": "AAPL", "name": "Apple Inc.",
                     "exchange": "NASDAQ", "class": "us_equity",
                     "tradable": true, "shortable": true, "fractionable": true
                 }]
@@ -1049,7 +1098,10 @@ mod tests {
             .await;
 
         let client = AlpacaClient::new(live_config(server.uri()));
-        let wl = client.add_to_watchlist("wl-1", "AAPL").await.unwrap();
+        let wl = client
+            .add_to_watchlist(WatchlistId::from_name("wl-1"), "AAPL")
+            .await
+            .unwrap();
         assert_eq!(wl.assets.len(), 1);
         assert_eq!(wl.assets[0].symbol, "AAPL");
     }
@@ -1058,15 +1110,21 @@ mod tests {
     async fn remove_from_watchlist_returns_updated_watchlist() {
         let server = MockServer::start().await;
         Mock::given(method("DELETE"))
-            .and(path("/watchlists/wl-1/AAPL"))
+            .and(path(format!(
+                "/watchlists/{}/AAPL",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-1", "name": "My List", "assets": []
+                "id": crate::types::fixture_uuid("wl-1"), "name": "My List", "assets": []
             })))
             .mount(&server)
             .await;
 
         let client = AlpacaClient::new(live_config(server.uri()));
-        let wl = client.remove_from_watchlist("wl-1", "AAPL").await.unwrap();
+        let wl = client
+            .remove_from_watchlist(WatchlistId::from_name("wl-1"), "AAPL")
+            .await
+            .unwrap();
         assert!(wl.assets.is_empty());
     }
 
@@ -1076,7 +1134,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/assets/AAPL"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "asset-1", "symbol": "AAPL", "name": "Apple Inc.",
+                "id": crate::types::fixture_uuid("asset-1"), "symbol": "AAPL", "name": "Apple Inc.",
                 "exchange": "NASDAQ", "class": "us_equity",
                 "tradable": true, "shortable": true, "fractionable": true,
                 "easy_to_borrow": true
@@ -1110,11 +1168,14 @@ mod tests {
     async fn replace_watchlist_puts_symbols_and_returns_watchlist() {
         let server = MockServer::start().await;
         Mock::given(method("PUT"))
-            .and(path("/watchlists/wl-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-1", "name": "My List",
+                "id": crate::types::fixture_uuid("wl-1"), "name": "My List",
                 "assets": [{
-                    "id": "a-1", "symbol": "TSLA", "name": "Tesla Inc.",
+                    "id": crate::types::fixture_uuid("a-1"), "symbol": "TSLA", "name": "Tesla Inc.",
                     "exchange": "NASDAQ", "class": "us_equity",
                     "tradable": true, "shortable": false, "fractionable": true
                 }]
@@ -1124,7 +1185,7 @@ mod tests {
 
         let client = AlpacaClient::new(live_config(server.uri()));
         let wl = client
-            .replace_watchlist("wl-1", None, &["TSLA"])
+            .replace_watchlist(WatchlistId::from_name("wl-1"), None, &["TSLA"])
             .await
             .unwrap();
         assert_eq!(wl.assets.len(), 1);
@@ -1135,9 +1196,12 @@ mod tests {
     async fn replace_watchlist_with_name_sends_name_field() {
         let server = MockServer::start().await;
         Mock::given(method("PUT"))
-            .and(path("/watchlists/wl-1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("wl-1")
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-1", "name": "Renamed",
+                "id": crate::types::fixture_uuid("wl-1"), "name": "Renamed",
                 "assets": []
             })))
             .mount(&server)
@@ -1145,7 +1209,7 @@ mod tests {
 
         let client = AlpacaClient::new(live_config(server.uri()));
         let wl = client
-            .replace_watchlist("wl-1", Some("Renamed"), &[])
+            .replace_watchlist(WatchlistId::from_name("wl-1"), Some("Renamed"), &[])
             .await
             .unwrap();
         assert_eq!(wl.name, "Renamed");
@@ -1158,9 +1222,9 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/watchlists:by_name"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "wl-42", "name": "Tech Stocks",
+                "id": crate::types::fixture_uuid("wl-42"), "name": "Tech Stocks",
                 "assets": [{
-                    "id": "a-2", "symbol": "MSFT", "name": "Microsoft Corp.",
+                    "id": crate::types::fixture_uuid("a-2"), "symbol": "MSFT", "name": "Microsoft Corp.",
                     "exchange": "NASDAQ", "class": "us_equity",
                     "tradable": true, "shortable": true, "fractionable": true
                 }]
@@ -1170,7 +1234,7 @@ mod tests {
 
         let client = AlpacaClient::new(live_config(server.uri()));
         let wl = client.get_watchlist_by_name("Tech Stocks").await.unwrap();
-        assert_eq!(wl.id, "wl-42");
+        assert_eq!(wl.id, WatchlistId::from_name("wl-42"));
         assert_eq!(wl.name, "Tech Stocks");
         assert_eq!(wl.assets.len(), 1);
         assert_eq!(wl.assets[0].symbol, "MSFT");
@@ -1770,7 +1834,7 @@ mod tests {
 
     fn closed_order(id: &str, submitted_at: &str) -> serde_json::Value {
         json!({
-            "id": id, "symbol": "AAPL", "side": "buy", "order_type": "market",
+            "id": crate::types::fixture_uuid(id), "symbol": "AAPL", "side": "buy", "order_type": "market",
             "status": "filled", "submitted_at": submitted_at,
             "filled_qty": "1", "filled_avg_price": "100", "time_in_force": "day"
         })
@@ -1828,8 +1892,8 @@ mod tests {
 
         let client = AlpacaClient::new(paper_config(server.uri()));
         let (orders, truncated) = client.get_closed_orders(2, 10).await.unwrap();
-        let ids: Vec<_> = orders.iter().map(|o| o.id.as_str()).collect();
-        assert_eq!(ids, ["o5", "o4", "o3", "o2", "o1"]);
+        let ids: Vec<_> = orders.iter().map(|o| o.id).collect();
+        assert_eq!(ids, ["o5", "o4", "o3", "o2", "o1"].map(OrderId::from_name));
         assert!(!truncated);
     }
 
@@ -1897,8 +1961,8 @@ mod tests {
 
         let client = AlpacaClient::new(paper_config(server.uri()));
         let (orders, _) = client.get_closed_orders(2, 10).await.unwrap();
-        let ids: Vec<_> = orders.iter().map(|o| o.id.as_str()).collect();
-        assert_eq!(ids, ["o3", "o2", "o1"]);
+        let ids: Vec<_> = orders.iter().map(|o| o.id).collect();
+        assert_eq!(ids, ["o3", "o2", "o1"].map(OrderId::from_name));
     }
 
     #[tokio::test]
@@ -1930,7 +1994,7 @@ mod tests {
         let server = MockServer::start().await;
         let no_time = |id: &str| {
             json!({
-                "id": id, "symbol": "AAPL", "side": "buy", "order_type": "market",
+                "id": crate::types::fixture_uuid(id), "symbol": "AAPL", "side": "buy", "order_type": "market",
                 "status": "filled", "filled_qty": "1", "time_in_force": "day"
             })
         };
@@ -2129,11 +2193,11 @@ mod tests {
     #[tokio::test]
     async fn a_watchlist_with_null_assets_has_none() {
         let (_s, c) = client_serving(
-            "/watchlists/w1",
-            json!({"id": "w1", "name": "Empty", "assets": null}),
+            &format!("/watchlists/{}", crate::types::fixture_uuid("w1")),
+            json!({"id": crate::types::fixture_uuid("w1"), "name": "Empty", "assets": null}),
         )
         .await;
-        let w = c.get_watchlist("w1").await.unwrap();
+        let w = c.get_watchlist(WatchlistId::from_name("w1")).await.unwrap();
         assert_eq!(w.name, "Empty");
         assert!(w.assets.is_empty());
     }
@@ -2170,15 +2234,22 @@ mod tests {
         assert_eq!(h.equity, vec![Some(100.0), None, Some(102.5)]);
 
         let (_s, c) = client_serving(
-            "/watchlists/w1",
-            json!({"id": "w1", "name": "W", "assets": [{
-                "id": "a1", "class": "us_equity", "exchange": "NASDAQ",
+            &format!("/watchlists/{}", crate::types::fixture_uuid("w1")),
+            json!({"id": crate::types::fixture_uuid("w1"), "name": "W", "assets": [{
+                "id": crate::types::fixture_uuid("a1"), "class": "us_equity", "exchange": "NASDAQ",
                 "symbol": "AAPL", "name": "Apple", "tradable": true,
                 "shortable": true, "fractionable": true
             }]}),
         )
         .await;
-        assert_eq!(c.get_watchlist("w1").await.unwrap().assets.len(), 1);
+        assert_eq!(
+            c.get_watchlist(WatchlistId::from_name("w1"))
+                .await
+                .unwrap()
+                .assets
+                .len(),
+            1
+        );
     }
 
     // ── typed errors ─────────────────────────────────────────────────────────
@@ -2240,7 +2311,7 @@ mod tests {
     #[tokio::test]
     async fn a_404_is_an_api_error() {
         let (_s, c) = failing_client(alpaca_error(404, "order not found")).await;
-        let err = c.get_order("nope").await.unwrap_err();
+        let err = c.get_order(OrderId::from_name("nope")).await.unwrap_err();
         assert!(matches!(err, Error::Api { status: 404, .. }), "{err:?}");
     }
 
@@ -2345,14 +2416,14 @@ mod tests {
     async fn cancel_order_now_reports_a_failed_cancel() {
         // It used to return Ok for any status, hiding "order not cancelable".
         let (_s, c) = failing_client(alpaca_error(422, "order is not cancelable")).await;
-        let err = c.cancel_order("o1").await.unwrap_err();
+        let err = c.cancel_order(OrderId::from_name("o1")).await.unwrap_err();
         assert!(matches!(err, Error::Api { status: 422, .. }), "{err:?}");
     }
 
     #[tokio::test]
     async fn cancel_order_accepts_an_empty_204() {
         let (_s, c) = failing_client(ResponseTemplate::new(204)).await;
-        c.cancel_order("o1").await.unwrap();
+        c.cancel_order(OrderId::from_name("o1")).await.unwrap();
     }
 
     #[test]
@@ -2565,7 +2636,7 @@ mod tests {
     async fn a_post_is_retried_on_429_because_it_was_not_processed() {
         let server = MockServer::start().await;
         let order = ResponseTemplate::new(200).set_body_json(json!({
-            "id": "o1", "symbol": "AAPL", "side": "buy", "order_type": "market",
+            "id": crate::types::fixture_uuid("o1"), "symbol": "AAPL", "side": "buy", "order_type": "market",
             "status": "accepted", "filled_qty": "0", "time_in_force": "day"
         }));
         flaky(
@@ -2617,12 +2688,15 @@ mod tests {
     async fn watchlist_posts_follow_the_same_no_5xx_retry_rule() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/watchlists/w1"))
+            .and(path(format!(
+                "/watchlists/{}",
+                crate::types::fixture_uuid("w1")
+            )))
             .respond_with(ResponseTemplate::new(500))
             .mount(&server)
             .await;
         assert!(retrying_client(&server)
-            .add_to_watchlist("w1", "AAPL")
+            .add_to_watchlist(WatchlistId::from_name("w1"), "AAPL")
             .await
             .is_err());
         assert_eq!(requests_seen(&server).await, 1);
@@ -2633,22 +2707,26 @@ mod tests {
         let server = MockServer::start().await;
         flaky(
             &server,
-            "/orders/o1",
+            &format!("/orders/{}", crate::types::fixture_uuid("o1")),
             "DELETE",
             1,
             ResponseTemplate::new(500),
             ResponseTemplate::new(204),
         )
         .await;
-        retrying_client(&server).cancel_order("o1").await.unwrap();
+        retrying_client(&server)
+            .cancel_order(OrderId::from_name("o1"))
+            .await
+            .unwrap();
         assert_eq!(requests_seen(&server).await, 2);
 
         let server = MockServer::start().await;
-        let wl = ResponseTemplate::new(200)
-            .set_body_json(json!({"id": "w1", "name": "n", "assets": []}));
+        let wl = ResponseTemplate::new(200).set_body_json(
+            json!({"id": crate::types::fixture_uuid("w1"), "name": "n", "assets": []}),
+        );
         flaky(
             &server,
-            "/watchlists/w1",
+            &format!("/watchlists/{}", crate::types::fixture_uuid("w1")),
             "PUT",
             1,
             ResponseTemplate::new(502),
@@ -2656,7 +2734,7 @@ mod tests {
         )
         .await;
         retrying_client(&server)
-            .replace_watchlist("w1", None, &[])
+            .replace_watchlist(WatchlistId::from_name("w1"), None, &[])
             .await
             .unwrap();
         assert_eq!(requests_seen(&server).await, 2);
@@ -2880,24 +2958,42 @@ mod tests {
                 client.get_closed_orders(2, 2).await.map(drop),
             ),
             ("submit_order", client.submit_order(&order).await.map(drop)),
-            ("cancel_order", client.cancel_order("o1").await),
-            ("get_order", client.get_order("o1").await.map(drop)),
+            (
+                "cancel_order",
+                client.cancel_order(OrderId::from_name("o1")).await,
+            ),
+            (
+                "get_order",
+                client.get_order(OrderId::from_name("o1")).await.map(drop),
+            ),
             ("get_clock", client.get_clock().await.map(drop)),
             ("list_watchlists", client.list_watchlists().await.map(drop)),
-            ("get_watchlist", client.get_watchlist("w1").await.map(drop)),
+            (
+                "get_watchlist",
+                client
+                    .get_watchlist(WatchlistId::from_name("w1"))
+                    .await
+                    .map(drop),
+            ),
             (
                 "add_to_watchlist",
-                client.add_to_watchlist("w1", "AAPL").await.map(drop),
+                client
+                    .add_to_watchlist(WatchlistId::from_name("w1"), "AAPL")
+                    .await
+                    .map(drop),
             ),
             (
                 "remove_from_watchlist",
-                client.remove_from_watchlist("w1", "AAPL").await.map(drop),
+                client
+                    .remove_from_watchlist(WatchlistId::from_name("w1"), "AAPL")
+                    .await
+                    .map(drop),
             ),
             ("get_asset", client.get_asset("AAPL").await.map(drop)),
             (
                 "replace_watchlist",
                 client
-                    .replace_watchlist("w1", Some("n"), &["AAPL"])
+                    .replace_watchlist(WatchlistId::from_name("w1"), Some("n"), &["AAPL"])
                     .await
                     .map(drop),
             ),
@@ -3029,7 +3125,7 @@ mod tests {
                 "time_in_force": "day", "limit_price": "150.10"
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "o1", "symbol": "AAPL", "side": "buy", "order_type": "limit",
+                "id": crate::types::fixture_uuid("o1"), "symbol": "AAPL", "side": "buy", "order_type": "limit",
                 "status": "accepted", "filled_qty": "0", "time_in_force": "day"
             })))
             .expect(1)

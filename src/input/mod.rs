@@ -113,6 +113,11 @@ pub(crate) fn send_command(app: &mut App, cmd: Command, success_msg: impl Into<S
     }
 }
 
+/// The first 8 characters of an order ID, enough to tell orders apart on screen.
+pub(crate) fn short_id(id: crate::types::OrderId) -> String {
+    id.to_string().chars().take(8).collect()
+}
+
 /// Ask for the equity series of the range the equity chart is showing.
 ///
 /// A full or closed command queue is reported in the chart itself, where the

@@ -223,6 +223,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
 mod tests {
     use super::format_volume;
     use crate::app::test_helpers::{make_test_app, make_watchlist};
+    use crate::types::WatchlistId;
     use crate::types::{Snapshot, SnapshotBar, SnapshotQuote, SnapshotTrade};
 
     // ── format_volume ─────────────────────────────────────────────────────────
@@ -493,14 +494,14 @@ mod tests {
         let mut app = make_test_app();
         let lists = (0..count)
             .map(|i| crate::types::WatchlistSummary {
-                id: format!("wl-{i}"),
+                id: WatchlistId::from_name(&format!("wl-{i}")),
                 name: format!("List{i}"),
             })
             .collect();
         app.set_watchlists(lists);
-        app.active_watchlist_id = Some(format!("wl-{active}"));
+        app.active_watchlist_id = Some(WatchlistId::from_name(&format!("wl-{active}")));
         let mut wl = make_watchlist(&["AAPL", "TSLA"]);
-        wl.id = format!("wl-{active}");
+        wl.id = WatchlistId::from_name(&format!("wl-{active}"));
         wl.name = format!("List{active}");
         app.watchlist = Some(wl);
         app
