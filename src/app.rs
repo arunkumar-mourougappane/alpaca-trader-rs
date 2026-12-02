@@ -737,6 +737,12 @@ pub enum Modal {
         /// The environment that will become active if the user confirms.
         target: AlpacaEnv,
     },
+    /// Full-size equity curve with a range selector, period return and
+    /// high/low markers. Its data lives in [`App::equity_view`].
+    ///
+    /// Opened with `e` on the Account tab; `h`/`l`, `<`/`>` or `←`/`→` change
+    /// the range, `r` reloads and `Esc` closes.
+    EquityChart,
 }
 
 /// Date range for the equity-history chart.
@@ -961,6 +967,8 @@ pub struct App {
     pub orders_state: TableState,
     /// Trade history panel: closed orders, derived trades and filters.
     pub history: crate::history::HistoryState,
+    /// Full-size equity chart (`e` on the Account tab): range, series, load state.
+    pub equity_view: crate::equity_view::EquityView,
     pub orders_subtab: OrdersSubTab,
 
     pub modal: Option<Modal>,
@@ -1118,6 +1126,7 @@ impl App {
             positions_state: TableState::default(),
             orders_state: TableState::default(),
             history: crate::history::HistoryState::default(),
+            equity_view: crate::equity_view::EquityView::default(),
             orders_subtab: OrdersSubTab::Open,
             modal: None,
             search_query: String::new(),

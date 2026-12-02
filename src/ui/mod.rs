@@ -1,6 +1,7 @@
 pub mod account;
 pub mod charts;
 pub mod dashboard;
+pub mod equity_chart;
 pub mod formatting;
 pub mod history;
 pub mod modals;

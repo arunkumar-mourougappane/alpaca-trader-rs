@@ -161,7 +161,7 @@ pub fn render_tabs(frame: &mut Frame, area: Rect, app: &App) {
 pub fn render_status(frame: &mut Frame, area: Rect, app: &App) {
     let c = app.current_theme.colors();
     let panel_hints = match app.active_tab {
-        Tab::Account => " r:Refresh  T:Theme  A:About  ?:Help  q:Quit",
+        Tab::Account => " p:Range  e:Equity chart  r:Refresh  T:Theme  A:About  ?:Help  q:Quit",
         Tab::Watchlist => {
             " j/k:Navigate  Enter:Detail  o:Order  a:Add  d:Remove  c:Copy  /:Search  T:Theme  A:About  ?:Help  q:Quit"
         }

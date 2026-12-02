@@ -33,6 +33,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
         Modal::SetAlert { .. } => popup_area(area, 42, 30),
         Modal::Preferences(_) => popup_area(area, 75, 80),
         Modal::ConfirmAccountToggle { .. } => popup_area(area, 46, 28),
+        Modal::EquityChart => popup_area(area, 92, 90),
     });
 
     match modal {
@@ -62,6 +63,7 @@ pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
         Modal::ConfirmAccountToggle { target } => {
             render_confirm_account_toggle(frame, area, target, app)
         }
+        Modal::EquityChart => crate::ui::equity_chart::render(frame, area, app),
     }
 }
 
@@ -100,6 +102,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App) {
         ("[ / ]", "Previous / next watchlist (Watchlist)"),
         ("d", "Remove symbol (Watchlist) / date range (History)"),
         ("r", "Force refresh"),
+        ("e", "Full-size equity chart (Account)"),
         ("/", "Search watchlist / filter history by symbol"),
         ("s", "Cycle sort column (Positions / Orders)"),
         ("S", "Toggle sort direction ▲/▼ (Positions / Orders)"),

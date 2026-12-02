@@ -48,6 +48,17 @@ pub fn update(app: &mut App, event: Event) {
             tracing::warn!("Trade history load failed: {message}");
             app.history.set_error(message);
         }
+        Event::EquityChartLoaded {
+            period,
+            equity,
+            timestamps,
+        } => {
+            app.equity_view.accept(&period, equity, timestamps);
+        }
+        Event::EquityChartFailed { period, message } => {
+            tracing::warn!("Equity chart load failed: {message}");
+            app.equity_view.fail(&period, message);
+        }
         Event::ClockUpdated(c) => app.clock = Some(c),
         Event::WatchlistsListed(lists) => app.set_watchlists(lists),
         // An update for a list other than the active one is a poll that was
@@ -394,6 +405,13 @@ fn handle_account_key(app: &mut App, key: crossterm::event::KeyEvent) {
             timeframe: timeframe.to_string(),
         });
         app.push_transient_status(format!("Equity range: {}", app.equity_range.label()));
+        return;
+    }
+
+    // 'e' opens the full-size equity chart, whether or not the small one has data.
+    if key.code == KeyCode::Char('e') {
+        app.modal = Some(Modal::EquityChart);
+        crate::input::request_equity_chart(app);
         return;
     }
 
@@ -5371,5 +5389,117 @@ mod tests {
         app.history.set_orders(&[], false);
         update(&mut app, key(KeyCode::Char('c')));
         assert_eq!(app.current_status_text(), "No symbol selected");
+    }
+
+    // ── equity chart view ─────────────────────────────────────────────────────
+
+    #[test]
+    fn e_on_the_account_tab_opens_the_equity_chart_and_requests_data() {
+        let (mut app, mut rx) = app_with_rx();
+        assert_eq!(app.active_tab, Tab::Account);
+        update(&mut app, key(KeyCode::Char('e')));
+        assert!(matches!(app.modal, Some(Modal::EquityChart)));
+        assert!(app.equity_view.loading);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::FetchEquityChart { period, timeframe }) if period == "1D" && timeframe == "5Min"
+        ));
+    }
+
+    #[test]
+    fn e_works_even_before_the_small_chart_has_any_data() {
+        let (mut app, _rx) = app_with_rx();
+        assert!(app.equity_history.is_empty());
+        update(&mut app, key(KeyCode::Char('e')));
+        assert!(matches!(app.modal, Some(Modal::EquityChart)));
+    }
+
+    #[test]
+    fn e_reopens_on_the_range_last_viewed() {
+        let (mut app, mut rx) = app_with_rx();
+        app.equity_view.range = crate::equity_view::ChartRange::OneMonth;
+        update(&mut app, key(KeyCode::Char('e')));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::FetchEquityChart { period, .. }) if period == "1M"
+        ));
+    }
+
+    #[test]
+    fn e_on_other_tabs_does_not_open_the_chart() {
+        let (mut app, mut rx) = app_with_rx();
+        app.active_tab = Tab::Positions;
+        update(&mut app, key(KeyCode::Char('e')));
+        assert!(app.modal.is_none());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_loaded_series_reaches_the_view_with_its_none_points() {
+        let mut app = make_test_app();
+        update(
+            &mut app,
+            Event::EquityChartLoaded {
+                period: "1D".into(),
+                equity: vec![Some(1.0), None, Some(3.0)],
+                timestamps: vec![10, 20, 30],
+            },
+        );
+        assert_eq!(app.equity_view.equity, vec![Some(1.0), None, Some(3.0)]);
+        assert_eq!(app.equity_view.timestamps, vec![10, 20, 30]);
+        assert_eq!(
+            app.equity_view.loaded_for,
+            Some(crate::equity_view::ChartRange::OneDay)
+        );
+    }
+
+    #[test]
+    fn a_reply_for_a_range_the_user_left_is_ignored() {
+        let mut app = make_test_app();
+        app.equity_view
+            .select(crate::equity_view::ChartRange::OneYear);
+        update(
+            &mut app,
+            Event::EquityChartLoaded {
+                period: "1D".into(),
+                equity: vec![Some(1.0)],
+                timestamps: vec![],
+            },
+        );
+        assert!(app.equity_view.equity.is_empty());
+        update(
+            &mut app,
+            Event::EquityChartFailed {
+                period: "1D".into(),
+                message: "late".into(),
+            },
+        );
+        assert!(app.equity_view.error.is_none());
+    }
+
+    #[test]
+    fn a_failed_load_is_recorded_for_the_current_range() {
+        let mut app = make_test_app();
+        app.equity_view.loading = true;
+        update(
+            &mut app,
+            Event::EquityChartFailed {
+                period: "1D".into(),
+                message: "boom".into(),
+            },
+        );
+        assert_eq!(app.equity_view.error.as_deref(), Some("boom"));
+        assert!(!app.equity_view.loading);
+    }
+
+    #[test]
+    fn the_small_account_chart_range_key_is_unaffected() {
+        let (mut app, mut rx) = app_with_rx();
+        update(&mut app, key(KeyCode::Char('p')));
+        assert!(app.modal.is_none());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::FetchPortfolioHistory { .. })
+        ));
     }
 }

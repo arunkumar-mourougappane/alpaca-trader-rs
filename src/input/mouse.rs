@@ -187,6 +187,7 @@ fn handle_modal_mouse(app: &mut App, col: u16, row: u16) {
                     | Some(Modal::About)
                     | Some(Modal::SymbolDetail(_))
                     | Some(Modal::PositionDetail { .. })
+                    | Some(Modal::EquityChart)
             );
             if dismissable {
                 app.modal = None;
@@ -733,5 +734,23 @@ mod tests {
         super::handle_mouse(&mut app, left_click(5, 3));
         super::handle_mouse(&mut app, left_click(5, 3));
         assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn click_outside_the_equity_chart_dismisses_it() {
+        let mut app = make_test_app();
+        app.modal = Some(crate::app::Modal::EquityChart);
+        app.hit_areas.modal_popup_area = Some(Rect::new(10, 10, 20, 10));
+        super::handle_mouse(&mut app, left_click(0, 0));
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn click_inside_the_equity_chart_keeps_it_open() {
+        let mut app = make_test_app();
+        app.modal = Some(crate::app::Modal::EquityChart);
+        app.hit_areas.modal_popup_area = Some(Rect::new(10, 10, 20, 10));
+        super::handle_mouse(&mut app, left_click(15, 15));
+        assert!(matches!(app.modal, Some(crate::app::Modal::EquityChart)));
     }
 }

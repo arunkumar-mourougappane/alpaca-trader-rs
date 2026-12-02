@@ -113,6 +113,33 @@ pub(crate) fn send_command(app: &mut App, cmd: Command, success_msg: impl Into<S
     }
 }
 
+/// Ask for the equity series of the range the equity chart is showing.
+///
+/// A full or closed command queue is reported in the chart itself, where the
+/// user is looking, rather than in the status bar.
+pub(crate) fn request_equity_chart(app: &mut App) {
+    let (period, timeframe) = app.equity_view.range.api_params();
+    let cmd = Command::FetchEquityChart {
+        period: period.to_string(),
+        timeframe: timeframe.to_string(),
+    };
+    match app.command_tx.try_send(cmd) {
+        Ok(()) => {
+            app.equity_view.loading = true;
+            app.equity_view.error = None;
+        }
+        Err(TrySendError::Full(_)) => {
+            app.equity_view.loading = false;
+            app.equity_view.error = Some("System busy — press r to retry".into());
+        }
+        Err(TrySendError::Closed(_)) => {
+            tracing::error!("command channel closed; command handler has stopped");
+            app.equity_view.loading = false;
+            app.equity_view.error = Some("Command handler stopped — restart app".into());
+        }
+    }
+}
+
 /// Simulate pressing `Enter` on the active tab.
 ///
 /// Used by the mouse double-click handler to open the detail modal for the

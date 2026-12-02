@@ -82,6 +82,23 @@ pub enum Event {
     StreamDisconnected(StreamKind),
     /// Portfolio equity history loaded at startup for the sparkline.
     PortfolioHistoryLoaded(Vec<f64>),
+    /// The equity series for the equity chart view.
+    EquityChartLoaded {
+        /// The `period` it was requested for, so a late reply for a range the
+        /// user has already left can be dropped.
+        period: String,
+        /// One value per time bucket; `None` where the market was closed.
+        equity: Vec<Option<f64>>,
+        /// Unix timestamps (seconds), one per value; may be empty.
+        timestamps: Vec<i64>,
+    },
+    /// Loading the equity chart series failed.
+    EquityChartFailed {
+        /// The `period` the failed request was for.
+        period: String,
+        /// Why it failed.
+        message: String,
+    },
     /// Latest market snapshots (daily bars + prev close) for watchlist symbols.
     SnapshotsUpdated(HashMap<String, Snapshot>),
     /// Intraday 1-minute bar close prices (as cents) for a single symbol.

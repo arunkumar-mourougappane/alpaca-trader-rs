@@ -415,6 +415,37 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | `←` / `h` | Move equity-chart crosshair left one data point |
 | `→` / `l` | Move equity-chart crosshair right one data point |
 | `Esc` | Clear equity-chart crosshair |
+| `e` | Open the full-size equity chart |
+
+#### Full-size equity chart
+
+`e` opens a large Braille line chart of `GET /account/portfolio/history` over a range of your choice.
+
+```
+╔ Equity Curve ═══════════════════════════════════════════════════════════════╗
+║ Range   1D   1W   1M  [3M]  1Y                                              ║
+║ Return +$342.97 (+3.43%)   High $10,963.72   Low $9,788.99   Latest $10,342 ║
+║                                                                             ║
+║$10,974│                                           ⡠•⠒⠢⢄                     ║
+║       │                    ⡠⠒⠉⠉⠒⢄              ⢠⠃     ⠘⡄                    ║
+║$9,779 │            ⠈⠒•⠤⠔⠊                                                   ║
+║       └─────────────────────────────────────────────────────────────────────║
+║  Jul 10                                                              Sep 07 ║
+║  ←/→ h/l </>: range   r: reload   Esc: close                                ║
+╚═════════════════════════════════════════════════════════════════════════════╝
+```
+
+| Key | Action |
+|-----|--------|
+| `←` / `h` / `<` | Shorter range (order: 1D, 1W, 1M, 3M, 1Y); stops at 1D |
+| `→` / `l` / `>` | Longer range; stops at 1Y |
+| `r` | Reload the current range |
+| `Esc` | Close |
+
+- Each range change refetches with that range's `period` / `timeframe`: 1D `1D`/`5Min`, 1W `1W`/`1H`, 1M `1M`/`1D`, 3M `3M`/`1D`, 1Y `1A`/`1D` (Alpaca writes a year as `1A` and only accepts daily resolution beyond 30 days).
+- Return is the first to the last value in the range, in dollars and percent. `•` marks the high (green) and low (red) points.
+- Buckets where the market was closed come back as `null`; they are skipped and the line bridges the gap.
+- The line honours the `chart_marker` preference. The small chart on the Account tab (`p`) is unchanged.
 
 ### Orders Panel
 
