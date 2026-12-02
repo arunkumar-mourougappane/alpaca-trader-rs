@@ -137,6 +137,8 @@ fn test_config(base_url: String) -> AlpacaConfig {
         key: "PKTEST000".into(),
         secret: "secret000".into(),
         env: AlpacaEnv::Paper,
+        dry_run: false,
+        data_feed: Default::default(),
     }
 }
 
@@ -442,7 +444,7 @@ pub fn make_watchlist(symbols: &[&str]) -> Watchlist {
 
 // wiremock test config factory
 pub fn test_config(base_url: String) -> AlpacaConfig {
-    AlpacaConfig { base_url, key: "PKTEST000".into(), secret: "secret000".into(), env: AlpacaEnv::Paper }
+    AlpacaConfig { base_url, key: "PKTEST000".into(), secret: "secret000".into(), env: AlpacaEnv::Paper, dry_run: false, data_feed: Default::default() }
 }
 
 // Key event factory

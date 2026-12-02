@@ -76,7 +76,7 @@ impl PrefsSection {
         match self {
             Self::App           => 2,   // default_env, refresh_interval_ms
             Self::Ui            => 7,   // theme, 4x show_*, default_equity_range, chart_marker
-            Self::Stream        => 2,   // reconnect_max_attempts, reconnect_backoff_base_ms
+            Self::Stream        => 3,   // reconnect_max_attempts, reconnect_backoff_base_ms, data_feed
             Self::Notifications => 3,   // fill_enabled, fill_ttl, status_ttl
             Self::Safety        => 1,   // confirm_watchlist_remove
             Self::Proxy         => 3,   // http, socks5, no_proxy
@@ -154,6 +154,7 @@ Each field needs to know its label, type, and how to read/write from `AppPrefs`.
 |---|---|---|---|
 | 0 | `reconnect_max_attempts` | U32 | — |
 | 1 | `reconnect_backoff_base_ms` | U64 | — |
+| 2 | `data_feed` | Dropdown | `iex`, `sip`, `crypto` (applies on next start or account switch) |
 
 ### Notifications section fields
 

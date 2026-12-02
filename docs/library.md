@@ -111,35 +111,103 @@ println!("Market is open: {} | Next open: {}", clock.is_open, clock.next_open);
 
 ## Error Handling
 
-All client methods return `anyhow::Result<T>`. HTTP errors (4xx/5xx) are surfaced as
-`anyhow::Error` with the response body included in the message. Build your own error
-handling on top with `anyhow::Context` or map to your crate's error type as needed.
+Every client method returns `alpaca_trader_rs::error::Result<T>`, whose error is the
+`Error` enum. Match on it to react to the kind of failure:
 
 ```rust
-use anyhow::Context;
+use alpaca_trader_rs::error::Error;
 
-let account = client
-    .get_account()
-    .await
-    .context("failed to fetch account")?;
+match client.get_account().await {
+    Ok(account) => println!("equity {}", account.equity),
+    Err(Error::Auth { status, message }) => eprintln!("check your keys (HTTP {status}): {message}"),
+    Err(Error::RateLimited { retry_after }) => eprintln!("slow down, wait {retry_after:?}"),
+    Err(Error::Api { status: 422, message }) => eprintln!("rejected: {message}"),
+    Err(e) if e.is_transient() => eprintln!("try again later: {e}"),
+    Err(e) => eprintln!("failed: {e}"),
+}
+```
+
+| Variant | When |
+|---|---|
+| `Auth { status, message }` | HTTP 401 or 403 |
+| `RateLimited { retry_after }` | HTTP 429 after the retry budget is spent; `retry_after` is the `Retry-After` header in seconds, if sent |
+| `Api { status, message }` | any other non-success status; `message` is Alpaca's own |
+| `Network(reqwest::Error)` | the request never completed (DNS, connection, TLS, timeout) |
+| `Decode { endpoint, source }` | a success response that was not the expected JSON |
+| `Config(String)` | credentials that are not valid HTTP header values, or an invalid proxy URL |
+
+The status is checked before the body is read on every endpoint. `Error::status()` returns
+the HTTP status when there was a response and `Error::is_transient()` is true for rate
+limiting, server errors and network failures. The enum is `#[non_exhaustive]`, so keep a
+wildcard arm. `Error` implements `std::error::Error`, so `?` converts it into
+`anyhow::Error` or `Box<dyn Error>`.
+
+### Retries
+
+Requests answered with HTTP 429 or 5xx are retried, three attempts in total by default. A
+429 waits for `Retry-After`; a 5xx waits an exponentially growing, jittered delay (250 ms,
+500 ms, ... up to 10 s). When the attempts run out the last error is returned. A `POST`
+(order submission, watchlist add) is retried on 429 only: a 5xx may have been processed, and
+repeating it could place an order twice. 401, 403, 404 and 422 are never retried.
+
+```rust
+use alpaca_trader_rs::{client::AlpacaClient, retry::RetryPolicy};
+use std::time::Duration;
+
+let client = AlpacaClient::new(config).with_retry_policy(RetryPolicy {
+    max_attempts: 5,
+    base_delay: Duration::from_millis(500),
+    max_delay: Duration::from_secs(30),
+});
+let once = AlpacaClient::new(config2).with_retry_policy(RetryPolicy::none());
 ```
 
 ---
 
 ## Configuration
 
-`AlpacaConfig::from_env()` reads credentials from environment variables using the
-four-tier priority chain described in [credentials-setup.md](credentials-setup.md).
-To construct a config manually:
+`AlpacaConfig::from_credentials` and `AlpacaConfig::from_env` read credentials as described in
+[credentials-setup.md](credentials-setup.md). To construct a config manually:
 
 ```rust
-use alpaca_trader_rs::config::{AlpacaConfig, AlpacaEnv};
+use alpaca_trader_rs::config::{AlpacaConfig, AlpacaEnv, DataFeed};
 
 let config = AlpacaConfig {
     base_url: "https://paper-api.alpaca.markets/v2".into(),
-    api_key: "your-key".into(),
-    api_secret: "your-secret".into(),
+    key: "your-key".into(),
+    secret: "your-secret".into(),
     env: AlpacaEnv::Paper,
+    dry_run: false,
+    data_feed: DataFeed::Iex,
 };
 let client = AlpacaClient::new(config);
 ```
+
+### Market-data feed
+
+`DataFeed` picks the market-data WebSocket endpoint and the `feed` parameter of the stock
+data REST calls (snapshots and bars):
+
+| Feed | Stream | REST `feed=` |
+|---|---|---|
+| `Iex` (default) | `wss://stream.data.alpaca.markets/v2/iex` | `iex` |
+| `Sip` (paid subscription) | `wss://stream.data.alpaca.markets/v2/sip` | `sip` |
+| `Crypto` | `wss://stream.data.alpaca.markets/v1beta3/crypto/us` | none (the stock endpoints take no feed) |
+
+Set it with `config.with_data_feed(DataFeed::Sip)`. In the app it is `data_feed` under
+`[stream]` in `config.toml`, or the Stream section of the Preferences editor (`P`), and
+applies on the next start or account switch.
+
+### Cargo features
+
+The terminal app's crates are behind the default `tui` feature. For the client, streams and
+types only:
+
+```toml
+[dependencies]
+alpaca-trader-rs = { version = "0.9", default-features = false }
+```
+
+This leaves out `ratatui`, `crossterm`, `clap` and the clipboard and keychain crates, along
+with the key and mouse variants of `Event`, `ChartMarker::to_ratatui` and the `clipboard`
+and `completions` modules.
