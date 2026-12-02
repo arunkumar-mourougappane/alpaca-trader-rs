@@ -9,7 +9,7 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ## [Unreleased]
 
-Library hardening ahead of 1.0 (#239). These are **breaking for crates that depend on `alpaca-trader-rs`**; the terminal app behaves the same apart from the retries and the new feed setting.
+Library hardening ahead of 1.0 (#239, #240). These are **breaking for crates that depend on `alpaca-trader-rs`**; the terminal app behaves the same apart from the retries, the new feed setting, and amounts and IDs that are not valid now being rejected when a response is decoded.
 
 ### Added
 
@@ -17,9 +17,16 @@ Library hardening ahead of 1.0 (#239). These are **breaking for crates that depe
 - **Retry with backoff and jitter** — requests answered with 429 or 5xx are retried, three attempts by default, honouring `Retry-After` (capped at `max_delay`). A `POST` is retried on 429 only, so an order cannot be submitted twice by a retried 5xx. Configure with `AlpacaClient::with_retry_policy(retry::RetryPolicy)`; `RetryPolicy::none()` makes a single attempt. The WebSocket reconnect sleep is jittered too.
 - **Market-data feed** — `config::DataFeed` (`Iex`, `Sip`, `Crypto`), set with `AlpacaConfig::with_data_feed`, `[stream] data_feed` in `config.toml` or the Preferences editor. The market stream and the `feed` parameter of the snapshot and bars calls follow it.
 - **`tui` Cargo feature** (on by default) — `ratatui`, `crossterm`, `clap`, `clap_complete`, `rpassword`, `arboard` and `keyring` are only built with it. `cargo build --no-default-features` builds the library alone; CI checks it.
+- **Money is `Decimal`** (#240) — the amounts Alpaca sends as strings are `rust_decimal::Decimal` instead of `String`: on `AccountInfo`, `Position`, `Order`, `OrderRequest` and its bracket legs. They are read exactly, keep their scale on the way back out (`"107.00"` stays `"107.00"`, so the CSV export still writes amounts exactly as Alpaca returned them) and are sent as JSON strings. Fields Alpaca may omit are `Option<Decimal>`. An amount that does not parse is an `error::Error::Decode` instead of a silent zero in the UI. Market-data prices stay `f64`. `types::format_cents` and `round_cents` round properly; `Decimal`'s own `{:.2}` truncates.
+- **Typed IDs** (#240) — `types::OrderId`, `WatchlistId` and `AssetId`, newtypes over `uuid::Uuid`, so an order ID cannot be passed where a watchlist ID belongs. They serialise as the plain UUID string.
+- **Payload fixtures** — `tests/fixtures` holds payloads shaped like Alpaca's documented responses, and `tests/payload_roundtrip.rs` checks that every modelled field survives a decode and encode unchanged.
 
 ### Changed (library API)
 
+- The money fields of `AccountInfo`, `Position`, `Order`, `TakeProfitLeg`, `StopLossLeg` and `OrderRequest` changed from `String` to `Decimal` (or `Option<Decimal>`). `AccountInfo::last_equity` and `short_market_value` are now `Option<Decimal>` rather than a possibly empty `String`. `Command::SubmitOrder` carries `Decimal`s too.
+- `Order::id`, `Watchlist::id`, `WatchlistSummary::id` and `Asset::id` are `OrderId`, `WatchlistId` and `AssetId`. `AlpacaClient::get_order` and `cancel_order` take an `OrderId`; `get_watchlist`, `add_to_watchlist`, `remove_from_watchlist` and `replace_watchlist` take a `WatchlistId`. `Command::CancelOrder` and the watchlist commands carry the typed IDs.
+- An ID that is not a UUID, or an amount that is not a number, now fails to decode.
+- The data types gain `PartialEq` and `Serialize`; `OrderSide`, `OrderType` and `TimeInForce` are `Copy`; `AlpacaConfig` is `PartialEq`.
 - Every `AlpacaClient` method returns `error::Result<T>` (`Result<T, error::Error>`) instead of `anyhow::Result<T>`. `AlpacaClient::with_proxy` returns it too. `Error` implements `std::error::Error`, so `?` still converts it into `anyhow::Error`.
 - Every endpoint checks the HTTP status before decoding. A 401, 404, 422 or 5xx used to surface as a parse failure on most endpoints.
 - `AlpacaClient::cancel_order` now returns an error when Alpaca refuses the cancel (for example 422 "order is not cancelable"). It used to return `Ok(())` for any status.
