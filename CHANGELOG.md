@@ -7,11 +7,17 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
-## [Unreleased]
+## [1.0.0] — 2026-12-01
 
-Library hardening ahead of 1.0 (#239, #240). These are **breaking for crates that depend on `alpaca-trader-rs`**; the terminal app behaves the same apart from the retries, the new feed setting, and amounts and IDs that are not valid now being rejected when a response is decoded.
+The first stable release. The terminal app gains **multiple watchlists**, a **trade history tab with realised P&L**, **pre-flight order checks** and a **full-size equity chart**. The library is hardened for 1.0 (#239, #240): typed errors, retries, decimal money, typed IDs and a `tui` feature. These library changes are **breaking for crates that depend on `alpaca-trader-rs`**; read *Changed (library API)* below before upgrading.
 
 ### Added
+
+- **Multiple watchlists** (#241, closes #235) — `[` and `]` cycle through the account's watchlists; the add, remove, import, export and alert actions follow the one on screen. The last list is remembered in `config.toml` (`last_watchlist_id`).
+- **Trade history tab** (#244, closes #236) — `5` shows closed orders as trades, newest first, loaded 500 at a time (`GET /orders?status=closed`, followed by `until`). Realised P&L is derived first in, first out per symbol, for longs and shorts; a trade that closes part of a position shows the P&L of that part. `/` filters by symbol, `d` by date range (`YYYY-MM-DD..YYYY-MM-DD`), `X` exports the rows on screen to `trades_<timestamp>.csv`. P&L is limited to the orders loaded: an opening buy older than the 10,000 newest is not seen, and splits and fees are not included (see `docs/cli.md`).
+- **Pre-flight order checks** (#248, closes #237) — a malformed symbol is rejected before anything is sent. A warning box asks for confirmation when an order would probably complete a same-day round trip on an account near the pattern-day-trader limit, or when a market buy's estimated total exceeds buying power. When a check cannot run (no clock, no buying power, no price) the submit status says so instead of silently assuming.
+- **Full-size equity chart** (#249, closes #238) — `e` on the Account tab opens a large equity curve with 1D / 1W / 1M / 3M / 1Y ranges (`h`/`l`, `←`/`→` or `<`/`>`), period return in dollars and percent, and high and low markers.
+- **CSV position snapshots** (#233, closes #105) — `X` on the Positions tab writes the positions to a timestamped CSV, with amounts exactly as Alpaca returned them. `[export] csv_snapshot_on_exit` takes one when the app quits; `csv_snapshot_dir` chooses where.
 
 - **Typed errors** — `error::Error` (`Auth`, `RateLimited { retry_after }`, `Api { status, message }`, `Network`, `Decode { endpoint, source }`, `Config`), with `status()` and `is_transient()`. It is `#[non_exhaustive]`.
 - **Retry with backoff and jitter** — requests answered with 429 or 5xx are retried, three attempts by default, honouring `Retry-After` (capped at `max_delay`). A `POST` is retried on 429 only, so an order cannot be submitted twice by a retried 5xx. Configure with `AlpacaClient::with_retry_policy(retry::RetryPolicy)`; `RetryPolicy::none()` makes a single attempt. The WebSocket reconnect sleep is jittered too.
@@ -20,6 +26,19 @@ Library hardening ahead of 1.0 (#239, #240). These are **breaking for crates tha
 - **Money is `Decimal`** (#240) — the amounts Alpaca sends as strings are `rust_decimal::Decimal` instead of `String`: on `AccountInfo`, `Position`, `Order`, `OrderRequest` and its bracket legs. They are read exactly, keep their scale on the way back out (`"107.00"` stays `"107.00"`, so the CSV export still writes amounts exactly as Alpaca returned them) and are sent as JSON strings. Fields Alpaca may omit are `Option<Decimal>`. An amount that does not parse is an `error::Error::Decode` instead of a silent zero in the UI. Market-data prices stay `f64`. `types::format_cents` and `round_cents` round properly; `Decimal`'s own `{:.2}` truncates.
 - **Typed IDs** (#240) — `types::OrderId`, `WatchlistId` and `AssetId`, newtypes over `uuid::Uuid`, so an order ID cannot be passed where a watchlist ID belongs. They serialise as the plain UUID string.
 - **Payload fixtures** — `tests/fixtures` holds payloads shaped like Alpaca's documented responses, and `tests/payload_roundtrip.rs` checks that every modelled field survives a decode and encode unchanged.
+
+### Fixed
+
+- **`"bars": null` from the data API** (#245, closes #242) — an empty bars response decoded as an error. It is now an empty list, so `get_intraday_bars` no longer fails between UTC midnight and the first IEX bar.
+- **Other lists and maps that arrive as `null`** (#246) — watchlist assets, news, portfolio history, and the top-level positions, orders, watchlists and snapshots responses are treated the same way.
+- **`get_intraday_bars` stopped at 400 bars** (#247, closes #243) — it now follows `next_page_token`, so a busy symbol's day is complete.
+- **A failed portfolio-history request showed "parse failed: EOF"** — it now reports the HTTP status.
+- **Unreadable buying power was treated as `$0.00`**, which rejected every limit order. It now skips that check and says so.
+
+### Changed
+
+- **One TLS stack** (#234, closes #141) — the WebSocket streams use `rustls` like REST, so the build has no OpenSSL, and `reqwest`'s unused default features are dropped. The lockfile loses 18 packages. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` still apply.
+- **Retries** — requests answered with 429 or 5xx are retried (see *Retry with backoff and jitter* above), so a brief outage no longer shows up as an error on every poll.
 
 ### Changed (library API)
 
@@ -32,6 +51,10 @@ Library hardening ahead of 1.0 (#239, #240). These are **breaking for crates tha
 - `AlpacaClient::cancel_order` now returns an error when Alpaca refuses the cancel (for example 422 "order is not cancelable"). It used to return `Ok(())` for any status.
 - `config::AlpacaConfig` has a new public field `data_feed`, so code that builds it with a struct literal must set it (`data_feed: DataFeed::Iex`, or `Default::default()`).
 - With `default-features = false`, `events::Event::Input` and `Event::Mouse`, `prefs::ChartMarker::to_ratatui` and the `clipboard` and `completions` modules are not available.
+
+[1.0.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v0.9.0...v1.0.0
+
+---
 
 ## [0.9.0] — 2026-11-29
 
