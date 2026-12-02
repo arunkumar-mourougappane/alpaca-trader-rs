@@ -1,3 +1,4 @@
+pub(crate) mod history;
 pub(crate) mod modal;
 pub(crate) mod mouse;
 pub(crate) mod orders;
@@ -6,6 +7,7 @@ pub(crate) mod search;
 pub(crate) mod validation;
 pub(crate) mod watchlist;
 
+pub(crate) use history::handle_history_key;
 pub(crate) use modal::handle_modal_key;
 pub(crate) use mouse::handle_mouse;
 pub(crate) use orders::handle_orders_key;
@@ -122,7 +124,7 @@ pub(crate) fn handle_key_as_enter(app: &mut App) {
         crate::app::Tab::Watchlist => watchlist::handle_watchlist_key(app, enter),
         crate::app::Tab::Positions => positions::handle_positions_key(app, enter),
         crate::app::Tab::Orders => orders::handle_orders_key(app, enter),
-        crate::app::Tab::Account => {}
+        crate::app::Tab::Account | crate::app::Tab::History => {}
     }
 }
 
@@ -136,6 +138,14 @@ mod tests {
         let mut app = make_test_app();
         app.active_tab = Tab::Orders;
         // Enter on Orders with no selection should not crash and not open a modal.
+        super::handle_key_as_enter(&mut app);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn handle_key_as_enter_history_tab_is_noop() {
+        let mut app = make_test_app();
+        app.active_tab = Tab::History;
         super::handle_key_as_enter(&mut app);
         assert!(app.modal.is_none());
     }

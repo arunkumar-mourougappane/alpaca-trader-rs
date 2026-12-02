@@ -71,6 +71,8 @@ pub enum Command {
     FetchIntradayBars(String),
     /// Fetch recent news headlines for the given ticker (symbol detail modal).
     FetchNews(String),
+    /// Fetch every closed order, page by page, for the trade history panel.
+    FetchTradeHistory,
     /// Fetch portfolio equity history for the given Alpaca API parameters.
     FetchPortfolioHistory {
         /// Alpaca `period` query param (e.g., `"1D"`, `"1W"`, `"1M"`, `"YTD"`).

@@ -174,6 +174,7 @@ pub enum Tab {
     Watchlist,
     Positions,
     Orders,
+    History,
 }
 
 impl Tab {
@@ -183,6 +184,7 @@ impl Tab {
             Tab::Watchlist => 1,
             Tab::Positions => 2,
             Tab::Orders => 3,
+            Tab::History => 4,
         }
     }
 
@@ -191,16 +193,17 @@ impl Tab {
             0 => Tab::Account,
             1 => Tab::Watchlist,
             2 => Tab::Positions,
-            _ => Tab::Orders,
+            3 => Tab::Orders,
+            _ => Tab::History,
         }
     }
 
     pub fn next(&self) -> Self {
-        Tab::from_index((self.index() + 1) % 4)
+        Tab::from_index((self.index() + 1) % 5)
     }
 
     pub fn prev(&self) -> Self {
-        Tab::from_index((self.index() + 3) % 4)
+        Tab::from_index((self.index() + 4) % 5)
     }
 }
 
@@ -951,6 +954,8 @@ pub struct App {
     pub watchlist_state: TableState,
     pub positions_state: TableState,
     pub orders_state: TableState,
+    /// Trade history panel: closed orders, derived trades and filters.
+    pub history: crate::history::HistoryState,
     pub orders_subtab: OrdersSubTab,
 
     pub modal: Option<Modal>,
@@ -1107,6 +1112,7 @@ impl App {
             watchlist_state: TableState::default(),
             positions_state: TableState::default(),
             orders_state: TableState::default(),
+            history: crate::history::HistoryState::default(),
             orders_subtab: OrdersSubTab::Open,
             modal: None,
             search_query: String::new(),
@@ -1330,6 +1336,7 @@ impl App {
             Tab::Watchlist => self.selected_watchlist_symbol(),
             Tab::Positions => self.selected_position_symbol(),
             Tab::Orders => self.selected_order_symbol(),
+            Tab::History => self.history.selected_symbol(),
             Tab::Account => None,
         }
     }
@@ -1568,12 +1575,14 @@ mod tests {
         assert_eq!(Tab::Account.next(), Tab::Watchlist);
         assert_eq!(Tab::Watchlist.next(), Tab::Positions);
         assert_eq!(Tab::Positions.next(), Tab::Orders);
-        assert_eq!(Tab::Orders.next(), Tab::Account);
+        assert_eq!(Tab::Orders.next(), Tab::History);
+        assert_eq!(Tab::History.next(), Tab::Account);
     }
 
     #[test]
     fn tab_prev_wraps_full_cycle() {
-        assert_eq!(Tab::Account.prev(), Tab::Orders);
+        assert_eq!(Tab::Account.prev(), Tab::History);
+        assert_eq!(Tab::History.prev(), Tab::Orders);
         assert_eq!(Tab::Orders.prev(), Tab::Positions);
         assert_eq!(Tab::Positions.prev(), Tab::Watchlist);
         assert_eq!(Tab::Watchlist.prev(), Tab::Account);
@@ -1585,7 +1594,8 @@ mod tests {
         assert_eq!(Tab::from_index(1), Tab::Watchlist);
         assert_eq!(Tab::from_index(2), Tab::Positions);
         assert_eq!(Tab::from_index(3), Tab::Orders);
-        assert_eq!(Tab::from_index(4), Tab::Orders); // out-of-range → Orders
+        assert_eq!(Tab::from_index(4), Tab::History);
+        assert_eq!(Tab::from_index(5), Tab::History); // out-of-range → last tab
     }
 
     #[test]
@@ -1594,6 +1604,7 @@ mod tests {
         assert_eq!(Tab::Watchlist.index(), 1);
         assert_eq!(Tab::Positions.index(), 2);
         assert_eq!(Tab::Orders.index(), 3);
+        assert_eq!(Tab::History.index(), 4);
     }
 
     // ── OrderField navigation ─────────────────────────────────────────────────
@@ -2774,5 +2785,19 @@ mod tests {
         app.cycle_watchlist(1);
 
         assert_eq!(app.active_watchlist_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn focused_symbol_history_tab_follows_the_selected_trade() {
+        let mut app = make_test_app();
+        app.active_tab = Tab::History;
+        assert_eq!(app.focused_symbol(), None);
+        let mut o = make_order("1", "filled");
+        o.symbol = "NVDA".into();
+        o.filled_qty = "1".into();
+        o.filled_avg_price = Some("100".into());
+        o.filled_at = Some("2026-03-02T15:00:00Z".into());
+        app.history.set_orders(&[o], false);
+        assert_eq!(app.focused_symbol(), Some("NVDA".into()));
     }
 }

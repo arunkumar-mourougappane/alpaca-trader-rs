@@ -99,6 +99,9 @@ mod prefs {
     pub use alpaca_trader_rs::prefs::*;
 }
 
+mod trades {
+    pub use alpaca_trader_rs::trades::*;
+}
 mod types {
     pub use alpaca_trader_rs::types::*;
 }
@@ -107,6 +110,7 @@ mod app;
 mod clipboard;
 mod credentials;
 mod handlers;
+mod history;
 mod input;
 mod ui;
 mod update;

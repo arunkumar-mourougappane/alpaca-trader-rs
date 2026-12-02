@@ -12,7 +12,7 @@ Every screen shares this outer chrome:
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ [PAPER] alpaca-trader-rs           Market: OPEN   09:45:23 ET   2026-05-09  │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│  1:Account  2:Watchlist  3:Positions  4:Orders                               │
+│  1:Account  2:Watchlist  3:Positions  4:Orders  5:History                    │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
 │  (active panel — see sections below)                                        │
@@ -142,6 +142,26 @@ Every screen shares this outer chrome:
 - `f` opens an inline filter bar; type a ticker to filter the visible rows; `Enter` or `Esc` closes it; `F` clears the filter from normal mode
 - `s` / `S` cycle the sort column / toggle direction (same as Positions)
 - Order state updates arrive from `Event::TradeUpdate` via the account WebSocket stream
+
+---
+
+## Panel 5 — History
+
+```
+  Symbol: all   Dates: 2026-03-01..
+┌─ Trade History (3)  Realised P&L +$90.00 ────────────────────────────────────┐
+│  Date        Symbol    Side   Qty         Avg Fill    P&L                   │
+│▶ 2026-03-20  TSLA      SELL   1           $290.00     -$10.00               │
+│  2026-03-10  AAPL      SELL   10          $110.00     +$100.00              │
+│  2026-03-02  AAPL      BUY    10          $100.00     —                     │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Closed orders load on first visit, paged 500 at a time (`GET /v2/orders?status=closed`), newest first; `r` reloads
+- P&L is derived first in, first out per symbol (see `docs/cli.md`); `—` marks a trade that only opened a position
+- `/` filters by symbol (substring), `d` by date range (`YYYY-MM-DD..YYYY-MM-DD`, either end optional); both prompts show on the line above the table
+- The title counts the rows shown (`3 of 45` when filtered) and totals their realised P&L
+- `X` exports the rows shown to CSV
 
 ---
 
@@ -342,6 +362,7 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | `2` | Switch to Watchlist (except when Orders tab is active) |
 | `3` | Switch to Positions (except when Orders tab is active) |
 | `4` | Switch to Orders (always) |
+| `5` | Switch to History (always) |
 | `Tab` / `Shift-Tab` | Cycle tabs forward / backward |
 | `q` / `Ctrl-C` | Quit |
 | `r` | Force REST re-poll |
@@ -350,10 +371,10 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | `P` | Open Preferences modal |
 | `?` | Toggle help overlay |
 | `A` (non-Watchlist) | Open About modal |
-| `Ctrl-F` / `/` (non-Watchlist) | Open global symbol search modal |
+| `Ctrl-F` / `/` (non-Watchlist, non-History) | Open global symbol search modal |
 | `Esc` | Close any open modal |
 
-### List Navigation (Watchlist, Positions, Orders)
+### List Navigation (Watchlist, Positions, Orders, History)
 
 | Key | Action |
 |-----|--------|
@@ -406,6 +427,17 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | `F` | Clear active symbol filter |
 | `s` | Cycle sort column (Symbol → Side → Type → Status → Submitted → None) |
 | `S` | Toggle sort direction (Asc ↔ Desc) |
+
+### History Panel
+
+| Key | Action |
+|-----|--------|
+| `/` | Filter by symbol (substring, case-insensitive); `Enter` applies, `Esc` cancels |
+| `d` | Filter by date range, `YYYY-MM-DD..YYYY-MM-DD`; either end optional, a lone date means "from that day" |
+| `F` / `Esc` | Clear both filters |
+| `X` | Export the rows shown to `trades_<timestamp>.csv` |
+| `c` | Copy the selected symbol |
+| `r` | Reload the closed orders |
 
 ### Order Entry Modal
 

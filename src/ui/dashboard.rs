@@ -140,7 +140,13 @@ pub fn render_header(frame: &mut Frame, area: Rect, app: &App) {
 
 pub fn render_tabs(frame: &mut Frame, area: Rect, app: &App) {
     let c = app.current_theme.colors();
-    let titles = vec!["1:Account", "2:Watchlist", "3:Positions", "4:Orders"];
+    let titles = vec![
+        "1:Account",
+        "2:Watchlist",
+        "3:Positions",
+        "4:Orders",
+        "5:History",
+    ];
     let tabs = Tabs::new(titles)
         .select(app.active_tab.index())
         .highlight_style(
@@ -163,6 +169,9 @@ pub fn render_status(frame: &mut Frame, area: Rect, app: &App) {
             " j/k:Navigate  Enter:Detail  o:Order  c:Copy  s:Sort  S:SortDir  T:Theme  A:About  ?:Help  q:Quit"
         }
         Tab::Orders => " j/k:Navigate  o:New  c:Cancel  f:Filter  F:ClearFilter  s:Sort  S:SortDir  1-3:Filter  T:Theme  A:About  ?:Help  q:Quit",
+        Tab::History => {
+            " j/k:Navigate  /:Symbol  d:Dates  F:ClearFilter  X:Export  c:Copy  r:Reload  T:Theme  ?:Help  q:Quit"
+        }
     };
 
     let status = if app.current_status_text().is_empty() {

@@ -35,6 +35,13 @@ fn import_summary(added: usize, duplicates: usize, invalid: usize) -> String {
 /// Number of headlines requested per symbol.
 const NEWS_LIMIT: u32 = 10;
 
+/// Closed orders requested per page; 500 is the most Alpaca allows.
+const HISTORY_PAGE_SIZE: u32 = 500;
+
+/// Most pages read for the trade history (10,000 orders), so a very old
+/// account cannot keep the request running indefinitely.
+const HISTORY_MAX_PAGES: u32 = 20;
+
 /// Exposed for testing — executes a single command without the loop.
 #[cfg(test)]
 pub(crate) async fn execute_one(
@@ -277,6 +284,24 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
                 Err(e) => {
                     warn!(error = %e, symbol = %symbol, "news fetch failed");
                     let _ = tx.send(Event::NewsFailed(symbol)).await;
+                }
+            }
+        }
+
+        Command::FetchTradeHistory => {
+            info!("fetching closed orders for trade history");
+            match client
+                .get_closed_orders(HISTORY_PAGE_SIZE, HISTORY_MAX_PAGES)
+                .await
+            {
+                Ok((orders, truncated)) => {
+                    let _ = tx
+                        .send(Event::TradeHistoryLoaded { orders, truncated })
+                        .await;
+                }
+                Err(e) => {
+                    warn!(error = %e, "trade history fetch failed");
+                    let _ = tx.send(Event::TradeHistoryFailed(format!("{e:#}"))).await;
                 }
             }
         }
@@ -945,6 +970,66 @@ mod tests {
                 .any(|e| matches!(e, Event::NewsReceived { .. })),
             "a failure must not be reported as an empty (cacheable) result"
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_trade_history_emits_the_closed_orders() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .and(wiremock::matchers::query_param("status", "closed"))
+            .and(wiremock::matchers::query_param("limit", "500"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "id": "o1", "symbol": "AAPL", "side": "buy", "order_type": "market",
+                    "status": "filled", "submitted_at": "2026-03-01T10:00:00Z",
+                    "filled_qty": "1", "filled_avg_price": "100", "time_in_force": "day"
+                }])),
+            )
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+
+        execute_one(Command::FetchTradeHistory, &tx, &client, &notify).await;
+
+        let events = collect_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::TradeHistoryLoaded { orders, truncated: false } if orders.len() == 1
+            )),
+            "expected TradeHistoryLoaded with one order, got {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_trade_history_failure_emits_the_reason() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+
+        execute_one(Command::FetchTradeHistory, &tx, &client, &notify).await;
+
+        let events = collect_events(&mut rx).await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::TradeHistoryFailed(m) if m.contains("500"))),
+            "expected TradeHistoryFailed mentioning the status, got {events:?}"
+        );
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::TradeHistoryLoaded { .. })));
     }
 
     #[test]

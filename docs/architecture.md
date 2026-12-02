@@ -54,6 +54,7 @@ alpaca-trader-rs/
 │   ├── client.rs           # AlpacaClient: all REST methods
 │   ├── types.rs            # AccountInfo, Position, Order, Quote, Bar, etc.
 │   ├── events.rs           # Event enum (shared by library streams and the app)
+│   ├── trades.rs           # Closed orders → trades, FIFO realised P&L, symbol/date filters
 │   └── stream/
 │       ├── mod.rs
 │       ├── market.rs       # MarketStream: real-time quotes and bars
@@ -62,6 +63,7 @@ alpaca-trader-rs/
 │       ── APP ONLY (not exposed by lib.rs) ────────────────────────────
 │   ├── main.rs             # Binary entry point: runtime setup, main loop
 │   ├── app.rs              # App state — the TEA Model
+│   ├── history.rs          # HistoryState: trade history rows, filters, filter prompt
 │   ├── update.rs           # update(state, event) — the TEA Update function
 │   ├── commands.rs         # Command enum: mutation requests from input to REST handler
 │   ├── prefs.rs            # AppPrefs: user preferences persisted to config.toml
@@ -75,6 +77,7 @@ alpaca-trader-rs/
 │   │   └── input.rs        # Terminal input stream → Event channel (crossterm EventStream)
 │   ├── input/
 │   │   ├── mod.rs          # Shared nav helper (j/k/g/G) and key() / ctrl() factories
+│   │   ├── history.rs      # handle_history_key: filter prompts (/ and d), clear, export
 │   │   ├── modal.rs        # Key handler for all modal states
 │   │   ├── mouse.rs        # Mouse event → hit-area dispatch
 │   │   ├── orders.rs       # handle_orders_key: sort, filter, sub-tabs, cancel
@@ -88,6 +91,7 @@ alpaca-trader-rs/
 │       ├── charts.rs       # Shared braille line-chart renderer and crosshair logic
 │       ├── dashboard.rs    # Header, tab bar, status bar layout
 │       ├── formatting.rs   # Currency, percentage, and volume formatting helpers
+│       ├── history.rs      # Trade history table + filter line + realised P&L total
 │       ├── modals.rs       # All modals: OrderEntry, SymbolDetail, PositionDetail, Help, etc.
 │       ├── orders.rs       # Orders table + sub-tabs + sort/filter indicators
 │       ├── positions.rs    # Positions table + P&L footer + sort indicators
