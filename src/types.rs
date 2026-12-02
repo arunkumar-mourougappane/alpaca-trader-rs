@@ -477,6 +477,32 @@ mod tests {
     }
 
     #[test]
+    fn watchlist_news_and_portfolio_history_accept_null_missing_and_empty() {
+        for body in [
+            r#"{"id":"i","name":"n","assets":null}"#,
+            r#"{"id":"i","name":"n"}"#,
+            r#"{"id":"i","name":"n","assets":[]}"#,
+        ] {
+            let w: Watchlist = serde_json::from_str(body).unwrap();
+            assert!(w.assets.is_empty(), "{body}");
+        }
+        for body in [r#"{"news":null}"#, r#"{}"#, r#"{"news":[]}"#] {
+            let n: NewsResponse = serde_json::from_str(body).unwrap();
+            assert!(n.news.is_empty(), "{body}");
+        }
+        for body in [r#"{"equity":null}"#, r#"{}"#, r#"{"equity":[]}"#] {
+            let h: PortfolioHistory = serde_json::from_str(body).unwrap();
+            assert!(h.equity.is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn portfolio_history_keeps_null_buckets_inside_a_populated_array() {
+        let h: PortfolioHistory = serde_json::from_str(r#"{"equity":[1.5,null,2.5]}"#).unwrap();
+        assert_eq!(h.equity, vec![Some(1.5), None, Some(2.5)]);
+    }
+
+    #[test]
     fn bars_response_still_rejects_a_wrong_type() {
         assert!(serde_json::from_str::<BarsResponse>(r#"{"bars":"none"}"#).is_err());
         assert!(serde_json::from_str::<BarsResponse>(r#"{"bars":[{"c":"x"}]}"#).is_err());
@@ -862,8 +888,9 @@ pub struct Watchlist {
     pub id: String,
     /// Human-readable watchlist name.
     pub name: String,
-    /// Ordered list of assets in this watchlist.
-    #[serde(default)]
+    /// Ordered list of assets in this watchlist; empty when the API sends
+    /// `null` or omits it.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub assets: Vec<Asset>,
 }
 
@@ -959,8 +986,8 @@ pub struct NewsArticle {
 /// Response wrapper for `GET /v1beta1/news`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct NewsResponse {
-    /// Articles, newest first.
-    #[serde(default)]
+    /// Articles, newest first; empty when the API sends `null` or omits it.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub news: Vec<NewsArticle>,
 }
 
@@ -1053,6 +1080,8 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PortfolioHistory {
     /// Dollar equity values per time bucket; `None` means market was closed.
+    /// Empty when the API sends `null` or omits it.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub equity: Vec<Option<f64>>,
 }
 

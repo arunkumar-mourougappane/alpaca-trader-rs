@@ -137,9 +137,10 @@ impl AlpacaClient {
             .send()
             .await
             .context("GET /positions request failed")?
-            .json::<Vec<Position>>()
+            .json::<Option<Vec<Position>>>()
             .await
             .context("GET /positions parse failed")
+            .map(Option::unwrap_or_default)
     }
 
     /// Fetch orders filtered by `status` (`GET /orders?status=<status>&limit=100`).
@@ -153,9 +154,10 @@ impl AlpacaClient {
             .send()
             .await
             .context("GET /orders request failed")?
-            .json::<Vec<Order>>()
+            .json::<Option<Vec<Order>>>()
             .await
             .context("GET /orders parse failed")
+            .map(Option::unwrap_or_default)
     }
 
     /// Fetch closed orders, newest first, following pagination until Alpaca
@@ -198,9 +200,10 @@ impl AlpacaClient {
                 .context("GET /orders (closed) request failed")?
                 .error_for_status()
                 .context("GET /orders (closed) was rejected")?
-                .json::<Vec<Order>>()
+                .json::<Option<Vec<Order>>>()
                 .await
-                .context("GET /orders (closed) parse failed")?;
+                .context("GET /orders (closed) parse failed")?
+                .unwrap_or_default();
 
             let full = page.len() >= page_size as usize;
             let oldest = page
@@ -296,9 +299,10 @@ impl AlpacaClient {
             .send()
             .await
             .context("GET /watchlists request failed")?
-            .json::<Vec<WatchlistSummary>>()
+            .json::<Option<Vec<WatchlistSummary>>>()
             .await
             .context("GET /watchlists parse failed")
+            .map(Option::unwrap_or_default)
     }
 
     /// Fetch a watchlist including its full asset list (`GET /watchlists/{id}`).
@@ -449,9 +453,10 @@ impl AlpacaClient {
             .send()
             .await
             .context("GET /stocks/snapshots request failed")?
-            .json::<HashMap<String, Snapshot>>()
+            .json::<Option<HashMap<String, Snapshot>>>()
             .await
             .context("GET /stocks/snapshots parse failed")
+            .map(Option::unwrap_or_default)
     }
 
     /// URL of the news endpoint, which lives under `/v1beta1` rather than `/v2`.
@@ -1745,6 +1750,108 @@ mod tests {
         let client = AlpacaClient::new(paper_config(server.uri()));
         // A partial history would produce wrong FIFO P&L, so it is all or nothing.
         assert!(client.get_closed_orders(2, 5).await.is_err());
+    }
+
+    // ── null collections ──────────────────────────────────────────────────────
+
+    /// Serve `body` for GET `route` and return a client pointed at it.
+    async fn client_serving(route: &str, body: serde_json::Value) -> (MockServer, AlpacaClient) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        (server, client)
+    }
+
+    #[tokio::test]
+    async fn a_null_positions_list_is_empty() {
+        let (_s, c) = client_serving("/positions", json!(null)).await;
+        assert!(c.get_positions().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_null_orders_list_is_empty() {
+        let (_s, c) = client_serving("/orders", json!(null)).await;
+        assert!(c.get_orders("all").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_null_closed_orders_page_is_empty_and_not_truncated() {
+        let (_s, c) = client_serving("/orders", json!(null)).await;
+        let (orders, truncated) = c.get_closed_orders(2, 5).await.unwrap();
+        assert!(orders.is_empty());
+        assert!(!truncated);
+    }
+
+    #[tokio::test]
+    async fn a_null_watchlist_list_is_empty() {
+        let (_s, c) = client_serving("/watchlists", json!(null)).await;
+        assert!(c.list_watchlists().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_null_snapshot_map_is_empty() {
+        let (_s, c) = client_serving("/stocks/snapshots", json!(null)).await;
+        let got = c.get_snapshots(&["AAPL".to_string()]).await.unwrap();
+        assert!(got.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_watchlist_with_null_assets_has_none() {
+        let (_s, c) = client_serving(
+            "/watchlists/w1",
+            json!({"id": "w1", "name": "Empty", "assets": null}),
+        )
+        .await;
+        let w = c.get_watchlist("w1").await.unwrap();
+        assert_eq!(w.name, "Empty");
+        assert!(w.assets.is_empty());
+    }
+
+    #[tokio::test]
+    async fn null_news_is_an_empty_list_not_an_error() {
+        let (_s, c) = client_serving("/v1beta1/news", json!({"news": null})).await;
+        assert!(c.get_news("AAPL", 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn portfolio_history_with_null_equity_is_empty() {
+        let (_s, c) = client_serving(
+            "/account/portfolio/history",
+            json!({"equity": null, "timestamp": null}),
+        )
+        .await;
+        assert!(c
+            .get_portfolio_history("1D", "5Min")
+            .await
+            .unwrap()
+            .equity
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn populated_collections_still_parse() {
+        let (_s, c) = client_serving(
+            "/account/portfolio/history",
+            json!({"equity": [100.0, null, 102.5]}),
+        )
+        .await;
+        let h = c.get_portfolio_history("1D", "5Min").await.unwrap();
+        assert_eq!(h.equity, vec![Some(100.0), None, Some(102.5)]);
+
+        let (_s, c) = client_serving(
+            "/watchlists/w1",
+            json!({"id": "w1", "name": "W", "assets": [{
+                "id": "a1", "class": "us_equity", "exchange": "NASDAQ",
+                "symbol": "AAPL", "name": "Apple", "tradable": true,
+                "shortable": true, "fractionable": true
+            }]}),
+        )
+        .await;
+        assert_eq!(c.get_watchlist("w1").await.unwrap().assets.len(), 1);
     }
 
     // ── Error paths shared by every endpoint ──────────────────────────────────
