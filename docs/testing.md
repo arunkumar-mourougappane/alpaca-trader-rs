@@ -514,3 +514,10 @@ KeyCode::Char('1') => app.active_tab = Tab::Account,
 // After
 KeyCode::Char('1') if app.active_tab != Tab::Orders => app.active_tab = Tab::Account,
 ```
+
+## Payload fixtures
+
+`tests/fixtures/*.json` are payloads shaped like the examples in Alpaca's API documentation (not captured from a live account; see the README beside them). `tests/payload_roundtrip.rs` decodes each into its library type, encodes it again and checks that every modelled field comes back exactly as it arrived, so a money amount that loses its scale or an ID that changes spelling fails. Add a fixture for a new response type and list it in `every_fixture_is_exercised_by_a_test`.
+
+Amounts in tests are `rust_decimal_macros::dec!` literals (`dec!(150.10)`) or `"150.10".parse().unwrap()`; IDs are `OrderId::from_name("o1")` (and `fixture_uuid("o1")` in JSON), which are stable and readable.
+

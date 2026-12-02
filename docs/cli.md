@@ -33,7 +33,7 @@ Command-line options override the config file.
 
 Press `X` on the Positions tab to write the current positions to a timestamped CSV file, for spreadsheets or scripts. The status bar shows where it went. Nothing is written if there are no positions.
 
-Files are named `YYYY-MM-DD_HH-MM-SS.csv` and have these columns, with amounts exactly as Alpaca returns them:
+Files are named `YYYY-MM-DD_HH-MM-SS.csv` and have these columns, with amounts exactly as Alpaca returns them (a position's `"150.00"` is written as `150.00`, not `150`):
 
 ```text
 timestamp,symbol,qty,market_value,avg_cost,unrealized_pl,unrealized_plpc,current_price

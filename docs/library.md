@@ -6,7 +6,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-alpaca-trader-rs = "0.6"
+alpaca-trader-rs = "0.9"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -18,7 +18,9 @@ tokio = { version = "1", features = ["full"] }
 |---|---|
 | `config` | `AlpacaConfig`, `AlpacaEnv` |
 | `client` | `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `submit_order()`, `cancel_order()`, `get_clock()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
-| `types` | `AccountInfo`, `Position`, `Order`, `OrderRequest`, `OrderSide`, `OrderType`, `TimeInForce`, `Quote`, `MarketClock`, `Watchlist`, `WatchlistSummary`, `Asset` |
+| `types` | `AccountInfo`, `Position`, `Order`, `OrderRequest`, `OrderSide`, `OrderType`, `TimeInForce`, `Quote`, `MarketClock`, `Watchlist`, `WatchlistSummary`, `Asset`, `Decimal`, `OrderId`, `WatchlistId`, `AssetId` |
+| `error` | `Error`, `Result` |
+| `retry` | `RetryPolicy` |
 | `events` | `Event` — unified event enum consumed by the TUI app |
 | `stream` | `MarketStream`, `AccountStream` — WebSocket live data |
 
@@ -39,8 +41,13 @@ async fn main() -> anyhow::Result<()> {
     let account = client.get_account().await?;
     println!("Equity:        ${}", account.equity);
     println!("Buying power:  ${}", account.buying_power);
-    println!("Day trades:    {} / 3", account.daytrade_count);
-    println!("PDT:           {}", account.pattern_day_trader);
+    println!("Day trades:    {:?} / 3", account.daytrade_count);
+    println!("PDT:           {:?}", account.pattern_day_trader);
+
+    // Amounts are exact decimals, so arithmetic has no float drift.
+    if let Some(last) = account.last_equity {
+        println!("Day P&L:       ${}", account.equity - last);
+    }
     Ok(())
 }
 ```
@@ -49,23 +56,26 @@ async fn main() -> anyhow::Result<()> {
 
 ```rust
 use alpaca_trader_rs::types::{OrderRequest, OrderSide, OrderType, TimeInForce};
+use rust_decimal_macros::dec;
 
 let order = client.submit_order(&OrderRequest {
     symbol: "AAPL".into(),
-    qty: Some("10".into()),
-    notional: None,
+    qty: Some(dec!(10)),
     side: OrderSide::Buy.as_str().into(),
     order_type: OrderType::Limit.as_str().into(),
     time_in_force: TimeInForce::Day.as_str().into(),
-    limit_price: Some("185.00".into()),
+    limit_price: Some(dec!(185.00)),
+    ..Default::default()
 }).await?;
 println!("Order submitted: {}", order.id);
 ```
 
+Amounts are sent as JSON strings, as Alpaca expects (`"limit_price": "185.00"`).
+
 ### Cancel an order
 
 ```rust
-client.cancel_order(&order.id).await?;
+client.cancel_order(order.id).await?;
 ```
 
 ### Fetch positions
@@ -75,6 +85,7 @@ let positions = client.get_positions().await?;
 for p in &positions {
     println!("{}: {} shares @ ${} — P&L: ${}", p.symbol, p.qty, p.avg_entry_price, p.unrealized_pl);
 }
+let total: rust_decimal::Decimal = positions.iter().map(|p| p.market_value).sum();
 ```
 
 ### Fetch open orders
@@ -82,7 +93,8 @@ for p in &positions {
 ```rust
 let orders = client.get_orders("open").await?;
 for o in &orders {
-    println!("{} {} {} @ {} — status: {}", o.side, o.qty, o.symbol, o.limit_price.as_deref().unwrap_or("mkt"), o.status);
+    let price = o.limit_price.map_or("mkt".to_string(), |p| p.to_string());
+    println!("{} {:?} {} @ {} — status: {}", o.side, o.qty, o.symbol, price, o.status);
 }
 ```
 
@@ -90,14 +102,14 @@ for o in &orders {
 
 ```rust
 let summaries = client.list_watchlists().await?;
-let wl = client.get_watchlist(&summaries[0].id).await?;
+let wl = client.get_watchlist(summaries[0].id).await?;
 
 for asset in &wl.assets {
     println!("{} — {} ({})", asset.symbol, asset.name, asset.exchange);
 }
 
-client.add_to_watchlist(&wl.id, "NVDA").await?;
-client.remove_from_watchlist(&wl.id, "TLRY").await?;
+client.add_to_watchlist(wl.id, "NVDA").await?;
+client.remove_from_watchlist(wl.id, "TLRY").await?;
 ```
 
 ### Check market clock
@@ -106,6 +118,32 @@ client.remove_from_watchlist(&wl.id, "TLRY").await?;
 let clock = client.get_clock().await?;
 println!("Market is open: {} | Next open: {}", clock.is_open, clock.next_open);
 ```
+
+---
+
+## Money and IDs
+
+**Money is `Decimal`.** Every amount Alpaca sends as a string (`equity`, `buying_power`, `cash`,
+`avg_entry_price`, `unrealized_pl`, `limit_price`, `filled_avg_price`, quantities and the order
+request's prices) is a [`rust_decimal::Decimal`](https://docs.rs/rust_decimal), re-exported as
+`alpaca_trader_rs::types::Decimal`. It is read exactly, with no float in between, and keeps the
+scale it arrived with, so `"107.00"` is written back as `"107.00"` and the CSV export still
+matches Alpaca's text. Fields Alpaca may omit are `Option<Decimal>`. An amount that does not parse
+is an `Error::Decode`, not a silent zero.
+
+Market-data prices (`Quote`, bars, snapshots) are JSON numbers and stay `f64`.
+
+Two things to know when formatting:
+
+- `format!("{:.2}", d)` on a `Decimal` **truncates** (`0.999` prints `0.99`). Use
+  `types::format_cents(d)`, which rounds half away from zero, or `types::round_cents(d)`.
+- Build amounts with `dec!(150.10)` from `rust_decimal_macros`, or `"150.10".parse()`.
+
+**IDs are typed.** Order, watchlist and asset IDs are `OrderId`, `WatchlistId` and `AssetId`, each a
+newtype over `uuid::Uuid`, so one cannot be passed where another belongs:
+`client.cancel_order(watchlist_id)` does not compile. They serialise as the plain hyphenated UUID
+string, parse with `str::parse()` and print with `Display`. `OrderId::from_name("x")` makes a
+stable ID for tests and fixtures. A string that is not a UUID is a decode error.
 
 ---
 
