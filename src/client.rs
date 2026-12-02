@@ -1,22 +1,33 @@
 //! Async HTTP client wrapping the Alpaca Markets REST API.
 use std::collections::HashMap;
 
-use anyhow::{Context, Result};
-use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::config::{AlpacaConfig, AlpacaEnv};
+use crate::error::{error_message, Error, Result};
 use crate::prefs::ProxySection;
+use crate::retry::parse_retry_after;
 use crate::types::{
     AccountInfo, Asset, BarsResponse, HistoricalBar, HistoricalBarsResponse, MarketClock,
     MinuteBar, NewsArticle, NewsResponse, Order, OrderRequest, PortfolioHistory, Position,
     Snapshot, Watchlist, WatchlistSummary,
 };
 
+/// No query string.
+const NO_QUERY: &[(&str, &str)] = &[];
+
 /// Async HTTP client for the Alpaca Markets REST API.
 ///
 /// All methods require valid credentials in the [`AlpacaConfig`] provided at
 /// construction time. Each call sets the `APCA-API-KEY-ID` and
 /// `APCA-API-SECRET-KEY` request headers automatically.
+///
+/// Every method checks the HTTP status before reading the body and returns a
+/// typed [`Error`], so callers can tell a rejected request from a network
+/// failure without parsing a message.
 pub struct AlpacaClient {
     http: reqwest::Client,
     config: AlpacaConfig,
@@ -32,9 +43,39 @@ fn proxy_from_prefs(cfg: &ProxySection) -> Result<Option<reqwest::Proxy>> {
     let Some(url) = non_empty(&cfg.socks5).or_else(|| non_empty(&cfg.http)) else {
         return Ok(None);
     };
-    let proxy = reqwest::Proxy::all(url.trim()).context("invalid proxy URL in preferences")?;
+    let proxy = reqwest::Proxy::all(url.trim())
+        .map_err(|_| Error::Config("invalid proxy URL in preferences".into()))?;
     let no_proxy = non_empty(&cfg.no_proxy).and_then(|list| reqwest::NoProxy::from_string(&list));
     Ok(Some(proxy.no_proxy(no_proxy)))
+}
+
+/// The error for a non-success `status`, from the response `body` and its
+/// `Retry-After` header.
+fn status_error(
+    status: StatusCode,
+    retry_after: Option<std::time::Duration>,
+    body: &[u8],
+) -> Error {
+    match status {
+        StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { retry_after },
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::Auth {
+            status: status.as_u16(),
+            message: error_message(body, status),
+        },
+        _ => Error::Api {
+            status: status.as_u16(),
+            message: error_message(body, status),
+        },
+    }
+}
+
+/// `GET /account` style label for `method` and the path of `url`, without the
+/// host or query string, for error messages.
+fn endpoint_label(method: &Method, url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.find('/').map_or("", |i| &rest[i..]);
+    let path = path.split('?').next().unwrap_or(path);
+    format!("{method} {path}")
 }
 
 impl AlpacaClient {
@@ -52,15 +93,21 @@ impl AlpacaClient {
     /// Create a client that routes REST traffic through the proxy in `proxy`.
     ///
     /// Priority: `[proxy]` preferences, then the `HTTP_PROXY` / `HTTPS_PROXY`
-    /// environment variables, then a direct connection. Fails if the configured
-    /// proxy URL is invalid rather than silently connecting directly.
+    /// environment variables, then a direct connection.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if the configured proxy URL is invalid, rather than
+    /// silently connecting directly, or the HTTP client cannot be built.
     pub fn with_proxy(config: AlpacaConfig, proxy: &ProxySection) -> Result<Self> {
         let mut builder = reqwest::Client::builder();
         if let Some(p) = proxy_from_prefs(proxy)? {
             builder = builder.proxy(p);
         }
         Ok(Self {
-            http: builder.build().context("failed to build HTTP client")?,
+            http: builder
+                .build()
+                .map_err(|e| Error::Config(format!("failed to build HTTP client: {e}")))?,
             config,
         })
     }
@@ -87,14 +134,76 @@ impl AlpacaClient {
         headers.insert(
             "APCA-API-KEY-ID",
             HeaderValue::from_str(&self.config.key)
-                .context("API key contains invalid header characters")?,
+                .map_err(|_| Error::Config("API key contains invalid header characters".into()))?,
         );
         headers.insert(
             "APCA-API-SECRET-KEY",
-            HeaderValue::from_str(&self.config.secret)
-                .context("API secret contains invalid header characters")?,
+            HeaderValue::from_str(&self.config.secret).map_err(|_| {
+                Error::Config("API secret contains invalid header characters".into())
+            })?,
         );
         Ok(headers)
+    }
+
+    /// Send one request and return the body of a success response.
+    ///
+    /// The status is checked before the body is read, so a 4xx or 5xx is
+    /// reported as what it is instead of as a decode failure.
+    async fn send<Q: Serialize + ?Sized>(
+        &self,
+        method: Method,
+        url: String,
+        query: &Q,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Vec<u8>> {
+        let mut req = self
+            .http
+            .request(method, url)
+            .query(query)
+            .headers(self.auth_headers()?);
+        if let Some(body) = body {
+            req = req.json(body);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_retry_after);
+        let bytes = resp.bytes().await?;
+        if status.is_success() {
+            Ok(bytes.to_vec())
+        } else {
+            Err(status_error(status, retry_after, &bytes))
+        }
+    }
+
+    /// [`send`](Self::send), then decode the body as JSON.
+    async fn fetch<T: DeserializeOwned, Q: Serialize + ?Sized>(
+        &self,
+        method: Method,
+        url: String,
+        query: &Q,
+        body: Option<&serde_json::Value>,
+    ) -> Result<T> {
+        let endpoint = endpoint_label(&method, &url);
+        let bytes = self.send(method, url, query, body).await?;
+        serde_json::from_slice(&bytes).map_err(|source| Error::Decode { endpoint, source })
+    }
+
+    /// Like [`fetch`](Self::fetch), but a JSON `null` body is the type's
+    /// default (an empty list or map). Alpaca sends `null` where a Go nil slice
+    /// would be.
+    async fn fetch_or_default<T: DeserializeOwned + Default, Q: Serialize + ?Sized>(
+        &self,
+        method: Method,
+        url: String,
+        query: &Q,
+    ) -> Result<T> {
+        self.fetch::<Option<T>, Q>(method, url, query, None)
+            .await
+            .map(Option::unwrap_or_default)
     }
 
     fn url(&self, path: &str) -> String {
@@ -106,12 +215,6 @@ impl AlpacaClient {
         if let Some(feed) = self.config.data_feed.rest_feed() {
             params.push(("feed", feed.to_string()));
         }
-    }
-
-    /// `params` plus the configured `feed` parameter.
-    fn feed_params(&self, mut params: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
-        self.add_feed(&mut params);
-        params
     }
 
     /// Build a URL against the Alpaca market-data API (`data.alpaca.markets`).
@@ -129,48 +232,26 @@ impl AlpacaClient {
 
     /// Fetch the current account snapshot (`GET /account`).
     pub async fn get_account(&self) -> Result<AccountInfo> {
-        self.http
-            .get(self.url("/account"))
-            .headers(self.auth_headers()?)
-            .send()
+        self.fetch(Method::GET, self.url("/account"), NO_QUERY, None)
             .await
-            .context("GET /account request failed")?
-            .error_for_status()
-            .context("GET /account returned an error status")?
-            .json::<AccountInfo>()
-            .await
-            .context("GET /account parse failed")
     }
 
     /// Fetch all current open positions (`GET /positions`).
     pub async fn get_positions(&self) -> Result<Vec<Position>> {
-        self.http
-            .get(self.url("/positions"))
-            .headers(self.auth_headers()?)
-            .send()
+        self.fetch_or_default(Method::GET, self.url("/positions"), NO_QUERY)
             .await
-            .context("GET /positions request failed")?
-            .json::<Option<Vec<Position>>>()
-            .await
-            .context("GET /positions parse failed")
-            .map(Option::unwrap_or_default)
     }
 
     /// Fetch orders filtered by `status` (`GET /orders?status=<status>&limit=100`).
     ///
     /// Common values for `status`: `"open"`, `"closed"`, `"all"`.
     pub async fn get_orders(&self, status: &str) -> Result<Vec<Order>> {
-        self.http
-            .get(self.url("/orders"))
-            .query(&[("status", status), ("limit", "100")])
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /orders request failed")?
-            .json::<Option<Vec<Order>>>()
-            .await
-            .context("GET /orders parse failed")
-            .map(Option::unwrap_or_default)
+        self.fetch_or_default(
+            Method::GET,
+            self.url("/orders"),
+            &[("status", status), ("limit", "100")],
+        )
+        .await
     }
 
     /// Fetch closed orders, newest first, following pagination until Alpaca
@@ -203,20 +284,9 @@ impl AlpacaClient {
             if let Some(u) = until.as_deref() {
                 query.push(("until", u));
             }
-            let page = self
-                .http
-                .get(self.url("/orders"))
-                .query(&query)
-                .headers(self.auth_headers()?)
-                .send()
-                .await
-                .context("GET /orders (closed) request failed")?
-                .error_for_status()
-                .context("GET /orders (closed) was rejected")?
-                .json::<Option<Vec<Order>>>()
-                .await
-                .context("GET /orders (closed) parse failed")?
-                .unwrap_or_default();
+            let page: Vec<Order> = self
+                .fetch_or_default(Method::GET, self.url("/orders"), &query)
+                .await?;
 
             let full = page.len() >= page_size as usize;
             let oldest = page
@@ -247,57 +317,45 @@ impl AlpacaClient {
     ///
     /// Returns the created [`Order`] with its assigned `id` and initial status.
     pub async fn submit_order(&self, req: &OrderRequest) -> Result<Order> {
-        self.http
-            .post(self.url("/orders"))
-            .headers(self.auth_headers()?)
-            .json(req)
-            .send()
+        let body = serde_json::to_value(req).map_err(|source| Error::Decode {
+            endpoint: "POST /orders (request)".into(),
+            source,
+        })?;
+        self.fetch(Method::POST, self.url("/orders"), NO_QUERY, Some(&body))
             .await
-            .context("POST /orders request failed")?
-            .json::<Order>()
-            .await
-            .context("POST /orders parse failed")
     }
 
     /// Cancel an open order by its ID (`DELETE /orders/{id}`).
     pub async fn cancel_order(&self, id: &str) -> Result<()> {
-        self.http
-            .delete(self.url(&format!("/orders/{}", id)))
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("DELETE /orders/{id} request failed")?;
-        Ok(())
+        self.send(
+            Method::DELETE,
+            self.url(&format!("/orders/{}", id)),
+            NO_QUERY,
+            None,
+        )
+        .await
+        .map(drop)
     }
 
     /// Fetch a single order by its Alpaca order ID (`GET /orders/{id}`).
     ///
     /// Returns the current state of the order including fill details.
     pub async fn get_order(&self, id: &str) -> Result<Order> {
-        self.http
-            .get(self.url(&format!("/orders/{}", id)))
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /orders/{id} request failed")?
-            .json::<Order>()
-            .await
-            .context("GET /orders/{id} parse failed")
+        self.fetch(
+            Method::GET,
+            self.url(&format!("/orders/{}", id)),
+            NO_QUERY,
+            None,
+        )
+        .await
     }
 
     /// Fetch the current market clock (`GET /clock`).
     ///
     /// Returns whether the market is open and the next open/close times.
     pub async fn get_clock(&self) -> Result<MarketClock> {
-        self.http
-            .get(self.url("/clock"))
-            .headers(self.auth_headers()?)
-            .send()
+        self.fetch(Method::GET, self.url("/clock"), NO_QUERY, None)
             .await
-            .context("GET /clock request failed")?
-            .json::<MarketClock>()
-            .await
-            .context("GET /clock parse failed")
     }
 
     /// List all watchlists for the account (`GET /watchlists`).
@@ -306,29 +364,19 @@ impl AlpacaClient {
     ///
     /// [`get_watchlist`]: AlpacaClient::get_watchlist
     pub async fn list_watchlists(&self) -> Result<Vec<WatchlistSummary>> {
-        self.http
-            .get(self.url("/watchlists"))
-            .headers(self.auth_headers()?)
-            .send()
+        self.fetch_or_default(Method::GET, self.url("/watchlists"), NO_QUERY)
             .await
-            .context("GET /watchlists request failed")?
-            .json::<Option<Vec<WatchlistSummary>>>()
-            .await
-            .context("GET /watchlists parse failed")
-            .map(Option::unwrap_or_default)
     }
 
     /// Fetch a watchlist including its full asset list (`GET /watchlists/{id}`).
     pub async fn get_watchlist(&self, id: &str) -> Result<Watchlist> {
-        self.http
-            .get(self.url(&format!("/watchlists/{}", id)))
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /watchlists/{id} request failed")?
-            .json::<Watchlist>()
-            .await
-            .context("GET /watchlists/{id} parse failed")
+        self.fetch(
+            Method::GET,
+            self.url(&format!("/watchlists/{}", id)),
+            NO_QUERY,
+            None,
+        )
+        .await
     }
 
     /// Add a symbol to a watchlist (`POST /watchlists/{id}`).
@@ -336,46 +384,39 @@ impl AlpacaClient {
     /// Returns the updated [`Watchlist`] with the new symbol included.
     pub async fn add_to_watchlist(&self, id: &str, symbol: &str) -> Result<Watchlist> {
         let body = serde_json::json!({ "symbol": symbol });
-        self.http
-            .post(self.url(&format!("/watchlists/{}", id)))
-            .headers(self.auth_headers()?)
-            .json(&body)
-            .send()
-            .await
-            .context("POST /watchlists/{id} request failed")?
-            .json::<Watchlist>()
-            .await
-            .context("POST /watchlists/{id} parse failed")
+        self.fetch(
+            Method::POST,
+            self.url(&format!("/watchlists/{}", id)),
+            NO_QUERY,
+            Some(&body),
+        )
+        .await
     }
 
     /// Remove a symbol from a watchlist (`DELETE /watchlists/{id}/{symbol}`).
     ///
     /// Returns the updated [`Watchlist`] with the symbol removed.
     pub async fn remove_from_watchlist(&self, id: &str, symbol: &str) -> Result<Watchlist> {
-        self.http
-            .delete(self.url(&format!("/watchlists/{}/{}", id, symbol)))
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("DELETE /watchlists/{id}/{symbol} request failed")?
-            .json::<Watchlist>()
-            .await
-            .context("DELETE /watchlists/{id}/{symbol} parse failed")
+        self.fetch(
+            Method::DELETE,
+            self.url(&format!("/watchlists/{}/{}", id, symbol)),
+            NO_QUERY,
+            None,
+        )
+        .await
     }
 
     /// Fetch a single asset by symbol or asset ID (`GET /assets/{symbol_or_id}`).
     ///
     /// Returns full asset details including tradability and fractionability flags.
     pub async fn get_asset(&self, symbol: &str) -> Result<Asset> {
-        self.http
-            .get(self.url(&format!("/assets/{}", symbol)))
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /assets/{symbol} request failed")?
-            .json::<Asset>()
-            .await
-            .context("GET /assets/{symbol} parse failed")
+        self.fetch(
+            Method::GET,
+            self.url(&format!("/assets/{}", symbol)),
+            NO_QUERY,
+            None,
+        )
+        .await
     }
 
     /// Replace the entire contents of a watchlist (`PUT /watchlists/{id}`).
@@ -394,16 +435,13 @@ impl AlpacaClient {
         if let Some(n) = name {
             body["name"] = serde_json::Value::String(n.to_owned());
         }
-        self.http
-            .put(self.url(&format!("/watchlists/{}", id)))
-            .headers(self.auth_headers()?)
-            .json(&body)
-            .send()
-            .await
-            .context("PUT /watchlists/{id} request failed")?
-            .json::<Watchlist>()
-            .await
-            .context("PUT /watchlists/{id} parse failed")
+        self.fetch(
+            Method::PUT,
+            self.url(&format!("/watchlists/{}", id)),
+            NO_QUERY,
+            Some(&body),
+        )
+        .await
     }
 
     /// Look up a watchlist by name (`GET /watchlists:by_name?name={name}`).
@@ -411,16 +449,13 @@ impl AlpacaClient {
     /// Useful when only the human-readable name is known and the UUID is not
     /// cached locally. Returns the full [`Watchlist`] including its assets.
     pub async fn get_watchlist_by_name(&self, name: &str) -> Result<Watchlist> {
-        self.http
-            .get(self.url("/watchlists:by_name"))
-            .query(&[("name", name)])
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /watchlists:by_name request failed")?
-            .json::<Watchlist>()
-            .await
-            .context("GET /watchlists:by_name parse failed")
+        self.fetch(
+            Method::GET,
+            self.url("/watchlists:by_name"),
+            &[("name", name)],
+            None,
+        )
+        .await
     }
 
     /// Fetch portfolio equity history (`GET /account/portfolio/history`).
@@ -436,18 +471,13 @@ impl AlpacaClient {
         period: &str,
         timeframe: &str,
     ) -> Result<PortfolioHistory> {
-        self.http
-            .get(self.url("/account/portfolio/history"))
-            .query(&[("timeframe", timeframe), ("period", period)])
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /account/portfolio/history request failed")?
-            .error_for_status()
-            .context("GET /account/portfolio/history was rejected")?
-            .json::<PortfolioHistory>()
-            .await
-            .context("GET /account/portfolio/history parse failed")
+        self.fetch(
+            Method::GET,
+            self.url("/account/portfolio/history"),
+            &[("timeframe", timeframe), ("period", period)],
+            None,
+        )
+        .await
     }
 
     /// Fetch latest market snapshots for multiple symbols from the data API
@@ -460,18 +490,10 @@ impl AlpacaClient {
         if symbols.is_empty() {
             return Ok(HashMap::new());
         }
-        let symbols_param = symbols.join(",");
-        self.http
-            .get(self.data_url("/stocks/snapshots"))
-            .query(&self.feed_params(vec![("symbols", symbols_param)]))
-            .headers(self.auth_headers()?)
-            .send()
+        let mut params = vec![("symbols", symbols.join(","))];
+        self.add_feed(&mut params);
+        self.fetch_or_default(Method::GET, self.data_url("/stocks/snapshots"), &params)
             .await
-            .context("GET /stocks/snapshots request failed")?
-            .json::<Option<HashMap<String, Snapshot>>>()
-            .await
-            .context("GET /stocks/snapshots parse failed")
-            .map(Option::unwrap_or_default)
     }
 
     /// URL of the news endpoint, which lives under `/v1beta1` rather than `/v2`.
@@ -490,27 +512,24 @@ impl AlpacaClient {
     /// (`GET /v1beta1/news?symbols=...&limit=...`), newest first.
     pub async fn get_news(&self, symbol: &str, limit: u32) -> Result<Vec<NewsArticle>> {
         let limit = limit.to_string();
-        Ok(self
-            .http
-            .get(self.news_url())
-            .query(&[("symbols", symbol), ("limit", limit.as_str())])
-            .headers(self.auth_headers()?)
-            .send()
-            .await
-            .context("GET /v1beta1/news request failed")?
-            .json::<NewsResponse>()
-            .await
-            .context("GET /v1beta1/news parse failed")?
-            .news)
+        let resp: NewsResponse = self
+            .fetch(
+                Method::GET,
+                self.news_url(),
+                &[("symbols", symbol), ("limit", limit.as_str())],
+                None,
+            )
+            .await?;
+        Ok(resp.news)
     }
 
     /// Fetch intraday 1-minute bars for a single symbol from the data API.
     ///
-    /// Returns every bar for the current UTC calendar date, IEX feed, oldest
-    /// first, following `next_page_token` until the API has no more. Pre-market
-    /// and after-hours bars are included, so an active symbol exceeds a single
-    /// page. The caller converts the raw bars to sparkline-ready `u64` cent
-    /// values.
+    /// Returns every bar for the current UTC calendar date on the configured
+    /// feed, oldest first, following `next_page_token` until the API has no
+    /// more. Pre-market and after-hours bars are included, so an active symbol
+    /// exceeds a single page. The caller converts the raw bars to
+    /// sparkline-ready `u64` cent values.
     pub async fn get_intraday_bars(&self, symbol: &str) -> Result<Vec<MinuteBar>> {
         use chrono::Utc;
         let today = Utc::now().format("%Y-%m-%d").to_string();
@@ -526,17 +545,14 @@ impl AlpacaClient {
             if let Some(ref token) = page_token {
                 params.push(("page_token", token.clone()));
             }
-            let resp = self
-                .http
-                .get(self.data_url(&format!("/stocks/{symbol}/bars")))
-                .query(&params)
-                .headers(self.auth_headers()?)
-                .send()
-                .await
-                .context("GET /stocks/{symbol}/bars request failed")?
-                .json::<BarsResponse>()
-                .await
-                .context("GET /stocks/{symbol}/bars parse failed")?;
+            let resp: BarsResponse = self
+                .fetch(
+                    Method::GET,
+                    self.data_url(&format!("/stocks/{symbol}/bars")),
+                    &params,
+                    None,
+                )
+                .await?;
             all_bars.extend(resp.bars);
             match resp.next_page_token {
                 Some(token) => page_token = Some(token),
@@ -570,17 +586,14 @@ impl AlpacaClient {
             if let Some(ref token) = page_token {
                 params.push(("page_token", token.clone()));
             }
-            let resp = self
-                .http
-                .get(self.data_url(&format!("/stocks/{symbol}/bars")))
-                .query(&params)
-                .headers(self.auth_headers()?)
-                .send()
-                .await
-                .context("GET /stocks/{symbol}/bars request failed")?
-                .json::<HistoricalBarsResponse>()
-                .await
-                .context("GET /stocks/{symbol}/bars parse failed")?;
+            let resp: HistoricalBarsResponse = self
+                .fetch(
+                    Method::GET,
+                    self.data_url(&format!("/stocks/{symbol}/bars")),
+                    &params,
+                    None,
+                )
+                .await?;
             all_bars.extend(resp.bars);
             match resp.next_page_token {
                 Some(token) => page_token = Some(token),
@@ -723,7 +736,10 @@ mod tests {
 
         let client = AlpacaClient::new(paper_config(server.uri()));
         let err = client.get_account().await.unwrap_err();
-        assert!(err.to_string().contains("parse failed"));
+        assert!(
+            matches!(&err, Error::Decode { endpoint, .. } if endpoint == "GET /account"),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -739,8 +755,10 @@ mod tests {
 
         let client = AlpacaClient::new(paper_config(server.uri()));
         let err = client.get_account().await.unwrap_err();
-        assert!(err.to_string().contains("error status"));
-        assert!(format!("{err:#}").contains("401"));
+        assert!(
+            matches!(&err, Error::Auth { status: 401, message } if message == "forbidden."),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -877,14 +895,14 @@ mod tests {
 
         let client = AlpacaClient::new(paper_config(server.uri()));
         let err = client.get_order("ord-bad").await.unwrap_err();
-        assert!(err.to_string().contains("parse failed"));
+        assert!(matches!(err, Error::Decode { .. }), "{err:?}");
     }
 
     #[tokio::test]
     async fn get_order_returns_error_on_request_failure() {
         let client = AlpacaClient::new(paper_config("http://127.0.0.1:1".into()));
         let err = client.get_order("ord-x").await.unwrap_err();
-        assert!(err.to_string().contains("request failed"));
+        assert!(matches!(err, Error::Network(_)), "{err:?}");
     }
 
     #[tokio::test]
@@ -1291,7 +1309,7 @@ mod tests {
 
         let client = AlpacaClient::new(paper_config(server.uri()));
         let err = client.get_intraday_bars("AAPL").await.unwrap_err();
-        assert!(err.to_string().contains("parse failed"), "{err:#}");
+        assert!(matches!(err, Error::Decode { .. }), "{err:?}");
     }
 
     #[tokio::test]
@@ -1465,7 +1483,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.to_string().contains("parse failed"));
+        assert!(matches!(err, Error::Decode { .. }), "{err:?}");
     }
 
     #[tokio::test]
@@ -1477,7 +1495,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.to_string().contains("request failed"));
+        assert!(matches!(err, Error::Network(_)), "{err:?}");
     }
 
     #[tokio::test]
@@ -1867,7 +1885,7 @@ mod tests {
 
         let client = AlpacaClient::new(paper_config(server.uri()));
         let err = client.get_closed_orders(2, 5).await.unwrap_err();
-        assert!(format!("{err:#}").contains("429"), "{err:#}");
+        assert!(matches!(err, Error::RateLimited { .. }), "{err:?}");
     }
 
     #[tokio::test]
@@ -1910,8 +1928,10 @@ mod tests {
             .get_portfolio_history("1A", "5Min")
             .await
             .unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("was rejected") && msg.contains("422"), "{msg}");
+        assert!(
+            matches!(&err, Error::Api { status: 422, message } if message == "bad"),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -2087,6 +2107,217 @@ mod tests {
         assert_eq!(c.get_watchlist("w1").await.unwrap().assets.len(), 1);
     }
 
+    // ── typed errors ─────────────────────────────────────────────────────────
+
+    /// A client talking to a server that answers every request with `template`.
+    async fn failing_client(template: ResponseTemplate) -> (MockServer, AlpacaClient) {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(template)
+            .mount(&server)
+            .await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        (server, client)
+    }
+
+    fn alpaca_error(status: u16, message: &str) -> ResponseTemplate {
+        ResponseTemplate::new(status).set_body_json(json!({"code": 1, "message": message}))
+    }
+
+    #[tokio::test]
+    async fn a_401_is_an_auth_error_with_alpacas_message() {
+        let (_s, c) = failing_client(alpaca_error(401, "unauthorized.")).await;
+        let err = c.get_account().await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Auth { status: 401, message } if message == "unauthorized."),
+            "{err:?}"
+        );
+        assert_eq!(err.status(), Some(401));
+        assert!(!err.is_transient());
+    }
+
+    #[tokio::test]
+    async fn a_403_is_an_auth_error_too_but_keeps_its_own_status() {
+        let (_s, c) = failing_client(alpaca_error(403, "forbidden.")).await;
+        let err = c.get_positions().await.unwrap_err();
+        assert!(matches!(err, Error::Auth { status: 403, .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_422_is_an_api_error_carrying_the_validation_message() {
+        let (_s, c) = failing_client(alpaca_error(422, "qty must be > 0")).await;
+        let req = crate::types::OrderRequest {
+            symbol: "AAPL".into(),
+            qty: Some("0".into()),
+            side: "buy".into(),
+            order_type: "market".into(),
+            time_in_force: "day".into(),
+            ..Default::default()
+        };
+        let err = c.submit_order(&req).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Api { status: 422, message } if message == "qty must be > 0"),
+            "{err:?}"
+        );
+        assert!(!err.is_transient());
+    }
+
+    #[tokio::test]
+    async fn a_404_is_an_api_error() {
+        let (_s, c) = failing_client(alpaca_error(404, "order not found")).await;
+        let err = c.get_order("nope").await.unwrap_err();
+        assert!(matches!(err, Error::Api { status: 404, .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_429_without_retry_after_is_rate_limited_with_no_wait() {
+        let (_s, c) = failing_client(ResponseTemplate::new(429)).await;
+        let err = c.get_account().await.unwrap_err();
+        assert!(
+            matches!(err, Error::RateLimited { retry_after: None }),
+            "{err:?}"
+        );
+        assert!(err.is_transient());
+        assert_eq!(err.status(), Some(429));
+    }
+
+    #[tokio::test]
+    async fn a_429_with_retry_after_reports_the_wait() {
+        let (_s, c) =
+            failing_client(ResponseTemplate::new(429).insert_header("Retry-After", "7")).await;
+        let err = c.get_account().await.unwrap_err();
+        assert!(
+            matches!(&err, Error::RateLimited { retry_after: Some(d) } if d.as_secs() == 7),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_date_is_not_understood_and_reads_as_absent() {
+        let (_s, c) = failing_client(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT"),
+        )
+        .await;
+        let err = c.get_account().await.unwrap_err();
+        assert!(
+            matches!(err, Error::RateLimited { retry_after: None }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_500_is_a_transient_api_error() {
+        let (_s, c) = failing_client(alpaca_error(500, "internal")).await;
+        let err = c.get_clock().await.unwrap_err();
+        assert!(matches!(&err, Error::Api { status: 500, .. }), "{err:?}");
+        assert!(err.is_transient());
+    }
+
+    #[tokio::test]
+    async fn a_plain_text_error_body_is_kept_as_the_message() {
+        let (_s, c) =
+            failing_client(ResponseTemplate::new(502).set_body_string("bad gateway upstream"))
+                .await;
+        let err = c.get_clock().await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Api { status: 502, message } if message == "bad gateway upstream"),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_error_body_falls_back_to_the_status_phrase() {
+        let (_s, c) = failing_client(ResponseTemplate::new(503)).await;
+        let err = c.get_clock().await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Api { status: 503, message } if message == "Service Unavailable"),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_endpoint_checks_the_status_before_decoding() {
+        // A 200-shaped body on an error status must still be an error, and a
+        // body that is not JSON must not turn a 4xx into a decode failure.
+        for status in [401u16, 403, 404, 422] {
+            let (_s, c) =
+                failing_client(ResponseTemplate::new(status).set_body_string("nope")).await;
+            for (name, result) in call_every_endpoint(&c).await {
+                let err = result.expect_err(name);
+                assert_eq!(
+                    err.status(),
+                    Some(status),
+                    "{name} with HTTP {status} gave {err:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_status_with_a_valid_looking_body_is_still_an_error() {
+        let (_s, c) = failing_client(
+            ResponseTemplate::new(500).set_body_json(json!({"status": "ACTIVE", "equity": "1"})),
+        )
+        .await;
+        assert!(matches!(
+            c.get_account().await,
+            Err(Error::Api { status: 500, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancel_order_now_reports_a_failed_cancel() {
+        // It used to return Ok for any status, hiding "order not cancelable".
+        let (_s, c) = failing_client(alpaca_error(422, "order is not cancelable")).await;
+        let err = c.cancel_order("o1").await.unwrap_err();
+        assert!(matches!(err, Error::Api { status: 422, .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn cancel_order_accepts_an_empty_204() {
+        let (_s, c) = failing_client(ResponseTemplate::new(204)).await;
+        c.cancel_order("o1").await.unwrap();
+    }
+
+    #[test]
+    fn endpoint_labels_drop_the_host_and_query() {
+        assert_eq!(
+            endpoint_label(
+                &Method::GET,
+                "https://paper-api.alpaca.markets/v2/account?x=1"
+            ),
+            "GET /v2/account"
+        );
+        assert_eq!(
+            endpoint_label(&Method::POST, "http://127.0.0.1:9/orders"),
+            "POST /orders"
+        );
+        assert_eq!(endpoint_label(&Method::GET, "no-scheme"), "GET ");
+    }
+
+    #[test]
+    fn the_error_is_send_sync_and_converts_into_anyhow() {
+        fn assert_send_sync<T: Send + Sync + 'static>() {}
+        assert_send_sync::<Error>();
+        let e: anyhow::Error = Error::Config("x".into()).into();
+        assert!(e.to_string().contains("invalid configuration"));
+    }
+
+    #[test]
+    fn an_invalid_proxy_url_is_a_config_error_that_hides_the_url() {
+        let proxy = ProxySection {
+            http: Some("not a url with secret:pw".into()),
+            ..Default::default()
+        };
+        let err = match AlpacaClient::with_proxy(paper_config("http://x".into()), &proxy) {
+            Ok(_) => panic!("an invalid proxy must be refused"),
+            Err(e) => e,
+        };
+        assert!(matches!(&err, Error::Config(m) if m == "invalid proxy URL in preferences"));
+        assert!(!err.to_string().contains("secret"));
+    }
+
     // ── Error paths shared by every endpoint ──────────────────────────────────
 
     /// Call every public endpoint once, discarding the success values.
@@ -2163,7 +2394,7 @@ mod tests {
         for (name, result) in call_every_endpoint(&client).await {
             let err = result.expect_err(name);
             assert!(
-                err.to_string().contains("request failed"),
+                matches!(err, Error::Network(_)),
                 "{name}: unexpected error {err:#}"
             );
         }
@@ -2177,7 +2408,7 @@ mod tests {
         for (name, result) in call_every_endpoint(&client).await {
             let err = result.expect_err(name);
             assert!(
-                err.to_string().contains("invalid header characters"),
+                matches!(&err, Error::Config(m) if m.contains("invalid header characters")),
                 "{name}: unexpected error {err:#}"
             );
         }
