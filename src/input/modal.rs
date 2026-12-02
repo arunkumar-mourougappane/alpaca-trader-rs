@@ -44,6 +44,13 @@ fn news_copy_status(result: Result<(), String>) -> String {
 
 pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
     if key.code == KeyCode::Esc {
+        // Pre-flight warnings: first Esc returns to the form, the next closes it.
+        if let Some(Modal::OrderEntry(ref mut state)) = app.modal {
+            if !state.warnings.is_empty() {
+                state.warnings.clear();
+                return;
+            }
+        }
         // First Esc clears an active crosshair; second Esc closes the modal.
         if (matches!(app.modal, Some(Modal::SymbolDetail(_)))
             || matches!(app.modal, Some(Modal::PositionDetail { .. })))
@@ -87,6 +94,13 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
         Modal::About => None,
 
         Modal::OrderEntry(mut state) => {
+            // While pre-flight warnings are up, Enter confirms and any other
+            // key returns to the form without being typed into it.
+            if !state.warnings.is_empty() && key.code != KeyCode::Enter {
+                state.warnings.clear();
+                app.modal = Some(Modal::OrderEntry(state));
+                return;
+            }
             match key.code {
                 KeyCode::Tab => state.focused_field = state.next_field(),
                 KeyCode::BackTab => state.focused_field = state.prev_field(),
@@ -224,11 +238,13 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                 },
                 KeyCode::Enter => {
                     if state.focused_field == OrderField::Submit {
-                        let buying_power = app
-                            .account
-                            .as_ref()
-                            .and_then(|a| a.buying_power.parse::<f64>().ok())
-                            .unwrap_or(0.0);
+                        // Enter with warnings showing is the user confirming them.
+                        let confirmed = !state.warnings.is_empty();
+                        state.warnings.clear();
+                        let ctx = crate::input::validation::Preflight::gather(app, &state);
+                        // Unknown buying power skips the hard total check; the
+                        // pre-flight notice below says it was skipped.
+                        let buying_power = ctx.buying_power.unwrap_or(f64::INFINITY);
                         let market_open = app.clock.as_ref().map(|c| c.is_open).unwrap_or(true);
                         let extended_hours_ok = app
                             .clock
@@ -251,6 +267,17 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                             app.modal = Some(Modal::OrderEntry(state));
                             return;
                         }
+                        let findings = crate::input::validation::preflight(&state, &ctx);
+                        if !confirmed && !findings.warnings.is_empty() {
+                            state.warnings = findings.warnings;
+                            app.modal = Some(Modal::OrderEntry(state));
+                            return;
+                        }
+                        let submitting = if findings.notices.is_empty() {
+                            "Submitting order…".to_string()
+                        } else {
+                            format!("Submitting order… ({})", findings.notices.join("; "))
+                        };
                         // Build request fields based on order type (only legal fields).
                         let (limit_price, stop_price, trail_price, trail_percent) =
                             match &state.order_type {
@@ -340,7 +367,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                                     None
                                 },
                             },
-                            "Submitting order…",
+                            submitting,
                         );
                         app.modal = None;
                         return;
@@ -4687,5 +4714,236 @@ mod tests {
             super::news_copy_status(Err("Clipboard error: no display".into())),
             "Clipboard error: no display"
         );
+    }
+
+    // ── pre-flight checks on submit ──────────────────────────────────────────
+
+    use crate::app::OrderSide;
+    use crate::commands::Command;
+    use crate::types::{AccountInfo, MarketClock};
+
+    /// An app ready to submit `state`, with a live command channel, a loaded
+    /// clock and an account that triggers no checks unless a test changes it.
+    fn submit_app(
+        state: OrderEntryState,
+    ) -> (crate::app::App, tokio::sync::mpsc::Receiver<Command>) {
+        use crate::config::{AlpacaConfig, AlpacaEnv};
+        let (command_tx, command_rx) = tokio::sync::mpsc::channel(16);
+        let (symbol_tx, _) = tokio::sync::watch::channel(vec![]);
+        let mut app = crate::app::App::new(
+            AlpacaConfig {
+                base_url: "http://localhost".into(),
+                key: "k".into(),
+                secret: "s".into(),
+                env: AlpacaEnv::Paper,
+                dry_run: false,
+            },
+            crate::prefs::AppPrefs::default(),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            command_tx,
+            symbol_tx,
+        );
+        app.account = Some(AccountInfo {
+            buying_power: "10000".into(),
+            equity: "10000".into(),
+            ..Default::default()
+        });
+        app.clock = Some(MarketClock {
+            is_open: true,
+            timestamp: "2026-12-02T18:00:00Z".into(),
+            next_open: "2026-12-03T14:30:00Z".into(),
+            next_close: "2026-12-02T21:00:00Z".into(),
+        });
+        let mut state = state;
+        state.focused_field = OrderField::Submit;
+        app.modal = Some(Modal::OrderEntry(state));
+        (app, command_rx)
+    }
+
+    fn limit_buy() -> OrderEntryState {
+        let mut s = OrderEntryState::new("AAPL".into());
+        s.qty_input = "10".into();
+        s.price_input = "100".into();
+        s
+    }
+
+    /// A same-day sell fill and a day-trade count that make a buy risky.
+    fn make_round_trip_risky(app: &mut crate::app::App) {
+        let mut sold = crate::app::test_helpers::make_order("s1", "filled");
+        sold.side = "sell".into();
+        sold.filled_qty = "5".into();
+        sold.filled_at = Some("2026-12-02T15:00:00Z".into());
+        app.orders = vec![sold];
+        app.account.as_mut().unwrap().daytrade_count = Some(3);
+    }
+
+    #[test]
+    fn a_pdt_risk_pauses_the_submit_and_shows_the_warning() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        make_round_trip_risky(&mut app);
+        press(&mut app, KeyCode::Enter);
+
+        assert!(rx.try_recv().is_err(), "nothing is sent yet");
+        let s = order_entry_state(&app);
+        assert_eq!(s.warnings.len(), 1);
+        assert!(s.warnings[0].contains("3 day trades"), "{:?}", s.warnings);
+        assert_eq!(app.current_status_text(), "", "no status until it is sent");
+    }
+
+    #[test]
+    fn enter_on_the_warning_submits_anyway() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        make_round_trip_risky(&mut app);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+
+        assert!(app.modal.is_none(), "modal closes once confirmed");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::SubmitOrder { symbol, .. }) if symbol == "AAPL"
+        ));
+        assert_eq!(app.current_status_text(), "Submitting order…");
+    }
+
+    #[test]
+    fn esc_dismisses_the_warning_first_and_closes_the_form_second() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        make_round_trip_risky(&mut app);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        assert!(order_entry_state(&app).warnings.is_empty());
+        assert!(matches!(app.modal, Some(Modal::OrderEntry(_))));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none());
+        assert!(rx.try_recv().is_err(), "dismissing never sends");
+    }
+
+    #[test]
+    fn another_key_dismisses_the_warning_and_is_not_typed_into_the_form() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        make_round_trip_risky(&mut app);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('7'));
+
+        let s = order_entry_state(&app);
+        assert!(s.warnings.is_empty());
+        assert_eq!(s.qty_input, "10", "the key was consumed");
+        assert_eq!(s.focused_field, OrderField::Submit, "focus did not move");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_warning_returns_if_the_user_submits_again_after_dismissing_it() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        make_round_trip_risky(&mut app);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(order_entry_state(&app).warnings.len(), 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_market_buy_over_buying_power_needs_confirmation() {
+        let mut state = OrderEntryState::new("AAPL".into());
+        state.order_type = FullOrderType::Market;
+        state.qty_input = "200".into();
+        let (mut app, mut rx) = submit_app(state);
+        app.snapshots.insert(
+            "AAPL".into(),
+            crate::types::Snapshot {
+                latest_trade: Some(crate::types::SnapshotTrade { p: 100.0 }),
+                ..Default::default()
+            },
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(order_entry_state(&app).warnings[0].contains("exceeds buying power"));
+        assert!(rx.try_recv().is_err());
+        press(&mut app, KeyCode::Enter);
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_hard_failure_blocks_even_with_warnings_pending() {
+        let mut state = limit_buy();
+        state.symbol = "NOT A SYMBOL".into();
+        let (mut app, mut rx) = submit_app(state);
+        make_round_trip_risky(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert!(order_entry_state(&app).warnings.is_empty());
+        assert!(app.current_status_text().contains("not a valid symbol"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_hard_failure_is_not_skipped_by_confirming_a_warning() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        make_round_trip_risky(&mut app);
+        press(&mut app, KeyCode::Enter);
+        // The user edits nothing, but the order total now exceeds buying power.
+        app.account.as_mut().unwrap().buying_power = "50".into();
+        press(&mut app, KeyCode::Enter);
+        assert!(app.current_status_text().contains("exceeds buying power"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn no_clock_submits_with_a_visible_notice() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        app.clock = None;
+        press(&mut app, KeyCode::Enter);
+        assert!(rx.try_recv().is_ok());
+        let status = app.current_status_text();
+        assert!(status.starts_with("Submitting order… ("), "{status}");
+        assert!(status.contains("clock unavailable"), "{status}");
+    }
+
+    #[test]
+    fn unparsable_buying_power_is_reported_not_treated_as_zero() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        app.account.as_mut().unwrap().buying_power = "N/A".into();
+        press(&mut app, KeyCode::Enter);
+        // Before, this was rejected with "exceeds buying power $0.00".
+        assert!(rx.try_recv().is_ok());
+        assert!(app
+            .current_status_text()
+            .contains("Buying power unavailable"));
+    }
+
+    #[test]
+    fn no_account_yet_is_reported_the_same_way() {
+        let (mut app, mut rx) = submit_app(limit_buy());
+        app.account = None;
+        press(&mut app, KeyCode::Enter);
+        assert!(rx.try_recv().is_ok());
+        assert!(app
+            .current_status_text()
+            .contains("Buying power unavailable"));
+    }
+
+    #[test]
+    fn several_notices_are_joined_in_the_status() {
+        let (mut app, _rx) = submit_app(limit_buy());
+        app.clock = None;
+        app.account = None;
+        press(&mut app, KeyCode::Enter);
+        let status = app.current_status_text();
+        assert!(status.contains("clock unavailable"), "{status}");
+        assert!(status.contains("Buying power unavailable"), "{status}");
+        assert!(status.contains("; "), "{status}");
+    }
+
+    #[test]
+    fn a_sell_after_a_same_day_buy_with_clean_account_data_has_no_warning() {
+        let mut state = limit_buy();
+        state.side = OrderSide::Sell;
+        let (mut app, mut rx) = submit_app(state);
+        // A same-day buy, but the account reports no day-trade data at all.
+        let mut bought = crate::app::test_helpers::make_order("b1", "filled");
+        bought.filled_qty = "5".into();
+        bought.filled_at = Some("2026-12-02T15:00:00Z".into());
+        app.orders = vec![bought];
+        press(&mut app, KeyCode::Enter);
+        assert!(rx.try_recv().is_ok(), "None PDT fields mean no warning");
     }
 }

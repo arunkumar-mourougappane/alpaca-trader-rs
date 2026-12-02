@@ -83,7 +83,7 @@ alpaca-trader-rs/
 │   │   ├── orders.rs       # handle_orders_key: sort, filter, sub-tabs, cancel
 │   │   ├── positions.rs    # handle_positions_key: sort, order entry, detail modal
 │   │   ├── search.rs       # Inline watchlist search and global search modal
-│   │   ├── validation.rs   # Pre-submit order validation (qty, price, buying power)
+│   │   ├── validation.rs   # Pre-submit order validation (hard failures) and advisory pre-flight checks (PDT, market-order total)
 │   │   └── watchlist.rs    # handle_watchlist_key: add, remove, navigate
 │   └── ui/
 │       ├── mod.rs          # render(frame, app) — the TEA View function

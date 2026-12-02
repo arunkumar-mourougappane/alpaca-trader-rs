@@ -1891,6 +1891,15 @@ mod tests {
         (app, command_rx)
     }
 
+    fn open_clock() -> crate::types::MarketClock {
+        crate::types::MarketClock {
+            is_open: true,
+            timestamp: "2026-12-02T15:00:00Z".into(),
+            next_open: "2026-12-03T14:30:00Z".into(),
+            next_close: "2026-12-02T21:00:00Z".into(),
+        }
+    }
+
     #[test]
     fn order_entry_submit_sends_submit_order_command() {
         use crate::app::{OrderEntryState, OrderField};
@@ -1900,6 +1909,7 @@ mod tests {
             buying_power: "100000".into(),
             ..Default::default()
         });
+        app.clock = Some(open_clock());
         let mut state = OrderEntryState::new("AAPL".into());
         state.focused_field = OrderField::Submit;
         state.qty_input = "10".into();

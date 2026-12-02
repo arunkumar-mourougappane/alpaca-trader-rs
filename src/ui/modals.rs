@@ -665,6 +665,58 @@ fn render_order_entry(frame: &mut Frame, area: Rect, state: &OrderEntryState, ap
         Paragraph::new("  Tab:Next  ←/→:Cycle  Space:Toggle  Esc:Close").style(c.dim_style()),
         chunks[21],
     );
+
+    if !state.warnings.is_empty() {
+        render_preflight_warnings(frame, area, &state.warnings, app);
+    }
+}
+
+/// The pre-flight warnings, drawn over the order form until confirmed.
+fn render_preflight_warnings(frame: &mut Frame, area: Rect, warnings: &[String], app: &App) {
+    let c = app.current_theme.colors();
+    let width = (area.width * 70 / 100).max(20).min(area.width);
+    let text_width = usize::from(width.saturating_sub(4)).max(1);
+    // Each warning is wrapped, so count the rows it takes: "⚠ " plus its text.
+    let body_rows: usize = warnings
+        .iter()
+        .map(|w| (w.chars().count() + 2).div_ceil(text_width))
+        .sum();
+    let height = u16::try_from(body_rows + 5)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+
+    let mut lines: Vec<Line> = warnings
+        .iter()
+        .map(|w| {
+            Line::from(vec![
+                Span::styled("⚠ ", Style::default().fg(c.neutral)),
+                Span::raw(w.clone()),
+            ])
+        })
+        .collect();
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        "Enter: submit anyway    Esc: back to the order",
+        c.dim_style(),
+    )));
+    let block = Block::default()
+        .title(" Check before submitting ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .border_style(Style::default().fg(c.neutral));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(ratatui::widgets::Wrap { trim: false }),
+        popup,
+    );
 }
 
 // ── Shared detail-modal helpers ───────────────────────────────────────────────
@@ -5305,5 +5357,64 @@ mod tests {
             output.contains("Previous / next watchlist"),
             "got: {output}"
         );
+    }
+
+    // ── pre-flight warning overlay ───────────────────────────────────────────
+
+    #[test]
+    fn warnings_are_drawn_over_the_form_with_how_to_proceed() {
+        use crate::app::OrderEntryState;
+        let mut app = make_test_app();
+        let mut state = OrderEntryState::new("AAPL".into());
+        state.warnings = vec!["3 day trades in the last 5 business days".into()];
+        let output = render_order_entry_to_string(&mut app, state);
+        assert!(output.contains("Check before submitting"), "{output}");
+        assert!(output.contains("⚠ 3 day trades"), "{output}");
+        assert!(output.contains("Enter: submit anyway"), "{output}");
+        assert!(output.contains("Esc: back to the order"), "{output}");
+    }
+
+    #[test]
+    fn no_overlay_is_drawn_without_warnings() {
+        use crate::app::OrderEntryState;
+        let mut app = make_test_app();
+        let output = render_order_entry_to_string(&mut app, OrderEntryState::new("AAPL".into()));
+        assert!(!output.contains("Check before submitting"));
+        assert!(output.contains("Submit Order"));
+    }
+
+    #[test]
+    fn long_warnings_wrap_and_stay_fully_visible() {
+        use crate::app::OrderEntryState;
+        let mut app = make_test_app();
+        let mut state = OrderEntryState::new("AAPL".into());
+        let long = "Account is flagged as a pattern day trader with equity $12345.67 under $25,000 — a same-day round trip may be rejected or restrict the account";
+        state.warnings = vec![
+            long.into(),
+            "Estimated total $20000.00 exceeds buying power".into(),
+        ];
+        let output = render_order_entry_to_string(&mut app, state);
+        assert!(
+            output.contains("restrict the account"),
+            "tail was cut:\n{output}"
+        );
+        assert!(output.contains("Estimated total"), "{output}");
+        assert!(output.contains("Enter: submit anyway"), "{output}");
+    }
+
+    #[test]
+    fn the_warning_overlay_survives_a_tiny_terminal() {
+        use crate::app::OrderEntryState;
+        let mut app = make_test_app();
+        let mut state = OrderEntryState::new("AAPL".into());
+        state.warnings = vec!["a warning".into()];
+        let backend = TestBackend::new(24, 8);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render(frame, area, &Modal::OrderEntry(state), &mut app);
+            })
+            .unwrap();
     }
 }
