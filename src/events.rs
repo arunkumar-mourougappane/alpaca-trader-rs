@@ -5,6 +5,7 @@ use crate::types::{
     AccountInfo, MarketClock, NewsArticle, Order, Position, Quote, Snapshot, Watchlist,
     WatchlistSummary,
 };
+#[cfg(feature = "tui")]
 use crossterm::event::{KeyEvent, MouseEvent};
 
 /// Identifies which WebSocket stream a connection-status event concerns.
@@ -22,11 +23,13 @@ pub enum StreamKind {
 /// WebSocket streams, terminal input) and forwards them to `update()`.
 #[derive(Debug)]
 pub enum Event {
-    /// A keyboard key was pressed.
+    /// A keyboard key was pressed. Only with the `tui` feature.
+    #[cfg(feature = "tui")]
     Input(KeyEvent),
     /// Text pasted into the terminal (bracketed paste), newlines preserved.
     Paste(String),
-    /// A mouse event occurred (click, scroll, etc.).
+    /// A mouse event occurred (click, scroll, etc.). Only with the `tui` feature.
+    #[cfg(feature = "tui")]
     Mouse(MouseEvent),
     /// The terminal was resized to the given `(columns, rows)`.
     Resize(u16, u16),
