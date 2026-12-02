@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::config::{AlpacaConfig, AlpacaEnv};
 use crate::error::{error_message, Error, Result};
 use crate::prefs::ProxySection;
-use crate::retry::parse_retry_after;
+use crate::retry::{parse_retry_after, random_u64, RetryPolicy};
 use crate::types::{
     AccountInfo, Asset, BarsResponse, HistoricalBar, HistoricalBarsResponse, MarketClock,
     MinuteBar, NewsArticle, NewsResponse, Order, OrderRequest, PortfolioHistory, Position,
@@ -28,9 +28,14 @@ const NO_QUERY: &[(&str, &str)] = &[];
 /// Every method checks the HTTP status before reading the body and returns a
 /// typed [`Error`], so callers can tell a rejected request from a network
 /// failure without parsing a message.
+///
+/// Requests answered with HTTP 429 or 5xx are retried with backoff, three
+/// attempts by default; see [`RetryPolicy`] and
+/// [`AlpacaClient::with_retry_policy`].
 pub struct AlpacaClient {
     http: reqwest::Client,
     config: AlpacaConfig,
+    retry: RetryPolicy,
 }
 
 /// Build the proxy described by the `[proxy]` preferences, if any.
@@ -87,7 +92,16 @@ impl AlpacaClient {
         Self {
             http: reqwest::Client::new(),
             config,
+            retry: RetryPolicy::default(),
         }
+    }
+
+    /// Replace the retry policy, consuming and returning `self`.
+    ///
+    /// Use [`RetryPolicy::none`] to make a single attempt per call.
+    pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
     }
 
     /// Create a client that routes REST traffic through the proxy in `proxy`.
@@ -109,6 +123,7 @@ impl AlpacaClient {
                 .build()
                 .map_err(|e| Error::Config(format!("failed to build HTTP client: {e}")))?,
             config,
+            retry: RetryPolicy::default(),
         })
     }
 
@@ -145,10 +160,38 @@ impl AlpacaClient {
         Ok(headers)
     }
 
-    /// Send one request and return the body of a success response.
+    /// How long to wait before retrying after `err`, or `None` to give up.
+    ///
+    /// `retry` counts the retries already made. Only a 429 or a 5xx is retried,
+    /// and a `POST` only on 429: a 5xx may have been processed, and repeating
+    /// an order submission could place it twice.
+    fn retry_delay(
+        &self,
+        method: &Method,
+        err: &Error,
+        retry: u32,
+        random: u64,
+    ) -> Option<std::time::Duration> {
+        if retry + 1 >= self.retry.max_attempts {
+            return None;
+        }
+        match err {
+            Error::RateLimited { retry_after } => {
+                Some(self.retry.delay(retry, *retry_after, random))
+            }
+            Error::Api { status, .. } if *status >= 500 && *method != Method::POST => {
+                Some(self.retry.delay(retry, None, random))
+            }
+            _ => None,
+        }
+    }
+
+    /// Send a request, retrying per the [`RetryPolicy`], and return the body of
+    /// a success response.
     ///
     /// The status is checked before the body is read, so a 4xx or 5xx is
-    /// reported as what it is instead of as a decode failure.
+    /// reported as what it is instead of as a decode failure. When the retry
+    /// budget runs out the last error is returned.
     async fn send<Q: Serialize + ?Sized>(
         &self,
         method: Method,
@@ -156,9 +199,38 @@ impl AlpacaClient {
         query: &Q,
         body: Option<&serde_json::Value>,
     ) -> Result<Vec<u8>> {
+        let mut retry = 0;
+        loop {
+            let err = match self.send_once(&method, &url, query, body).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(err) => err,
+            };
+            let Some(wait) = self.retry_delay(&method, &err, retry, random_u64()) else {
+                return Err(err);
+            };
+            tracing::warn!(
+                endpoint = %endpoint_label(&method, &url),
+                error = %err,
+                retry = retry + 1,
+                wait_ms = wait.as_millis() as u64,
+                "request failed; retrying"
+            );
+            tokio::time::sleep(wait).await;
+            retry += 1;
+        }
+    }
+
+    /// One attempt of [`send`](Self::send).
+    async fn send_once<Q: Serialize + ?Sized>(
+        &self,
+        method: &Method,
+        url: &str,
+        query: &Q,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Vec<u8>> {
         let mut req = self
             .http
-            .request(method, url)
+            .request(method.clone(), url)
             .query(query)
             .headers(self.auth_headers()?);
         if let Some(body) = body {
@@ -611,6 +683,7 @@ mod tests {
     use super::*;
     use crate::config::{AlpacaConfig, AlpacaEnv};
     use serde_json::json;
+    use std::time::Duration;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2116,7 +2189,8 @@ mod tests {
             .respond_with(template)
             .mount(&server)
             .await;
-        let client = AlpacaClient::new(paper_config(server.uri()));
+        let client =
+            AlpacaClient::new(paper_config(server.uri())).with_retry_policy(RetryPolicy::none());
         (server, client)
     }
 
@@ -2316,6 +2390,463 @@ mod tests {
         };
         assert!(matches!(&err, Error::Config(m) if m == "invalid proxy URL in preferences"));
         assert!(!err.to_string().contains("secret"));
+    }
+
+    // ── retry ────────────────────────────────────────────────────────────────
+
+    /// Three attempts with waits short enough for tests.
+    fn fast() -> RetryPolicy {
+        RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(20),
+            max_delay: Duration::from_millis(100),
+        }
+    }
+
+    fn retrying_client(server: &MockServer) -> AlpacaClient {
+        AlpacaClient::new(paper_config(server.uri())).with_retry_policy(fast())
+    }
+
+    fn account_ok() -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "status": "ACTIVE", "equity": "1", "buying_power": "1", "cash": "1",
+            "long_market_value": "0", "currency": "USD"
+        }))
+    }
+
+    /// Answer the first `n` requests with `first`, then every later one with `then`.
+    async fn flaky(
+        server: &MockServer,
+        route: &str,
+        verb: &str,
+        n: u64,
+        first: ResponseTemplate,
+        then: ResponseTemplate,
+    ) {
+        Mock::given(method(verb))
+            .and(path(route))
+            .respond_with(first)
+            .up_to_n_times(n)
+            .mount(server)
+            .await;
+        Mock::given(method(verb))
+            .and(path(route))
+            .respond_with(then)
+            .mount(server)
+            .await;
+    }
+
+    async fn requests_seen(server: &MockServer) -> usize {
+        server.received_requests().await.unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_5xx_is_retried_until_it_succeeds() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/account",
+            "GET",
+            2,
+            ResponseTemplate::new(503),
+            account_ok(),
+        )
+        .await;
+        let acct = retrying_client(&server).get_account().await.unwrap();
+        assert_eq!(acct.status, "ACTIVE");
+        assert_eq!(requests_seen(&server).await, 3);
+    }
+
+    #[tokio::test]
+    async fn a_429_is_retried_and_its_retry_after_is_honoured() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/account",
+            "GET",
+            1,
+            ResponseTemplate::new(429).insert_header("Retry-After", "0"),
+            account_ok(),
+        )
+        .await;
+        retrying_client(&server).get_account().await.unwrap();
+        assert_eq!(requests_seen(&server).await, 2);
+    }
+
+    #[tokio::test]
+    async fn a_429_without_retry_after_still_backs_off_and_retries() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/account",
+            "GET",
+            1,
+            ResponseTemplate::new(429),
+            account_ok(),
+        )
+        .await;
+        retrying_client(&server).get_account().await.unwrap();
+        assert_eq!(requests_seen(&server).await, 2);
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_5xx_budget_returns_the_last_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/account"))
+            .respond_with(alpaca_error(502, "still down"))
+            .mount(&server)
+            .await;
+        let err = retrying_client(&server).get_account().await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Api { status: 502, message } if message == "still down"),
+            "{err:?}"
+        );
+        assert_eq!(
+            requests_seen(&server).await,
+            3,
+            "exactly the attempt budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_429_budget_returns_rate_limited_with_the_last_wait() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/account"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+            .mount(&server)
+            .await;
+        let err = retrying_client(&server).get_account().await.unwrap_err();
+        assert!(
+            matches!(&err, Error::RateLimited { retry_after: Some(d) } if d.is_zero()),
+            "{err:?}"
+        );
+        assert_eq!(requests_seen(&server).await, 3);
+    }
+
+    #[tokio::test]
+    async fn auth_and_validation_failures_are_never_retried() {
+        for status in [400u16, 401, 403, 404, 422] {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(alpaca_error(status, "no"))
+                .mount(&server)
+                .await;
+            let err = retrying_client(&server).get_account().await.unwrap_err();
+            assert_eq!(err.status(), Some(status));
+            assert_eq!(
+                requests_seen(&server).await,
+                1,
+                "HTTP {status} must not retry"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn network_failures_are_not_retried() {
+        let client =
+            AlpacaClient::new(paper_config("http://127.0.0.1:1".into())).with_retry_policy(fast());
+        let started = std::time::Instant::now();
+        assert!(matches!(client.get_account().await, Err(Error::Network(_))));
+        assert!(started.elapsed() < Duration::from_millis(20));
+    }
+
+    #[tokio::test]
+    async fn a_post_is_retried_on_429_because_it_was_not_processed() {
+        let server = MockServer::start().await;
+        let order = ResponseTemplate::new(200).set_body_json(json!({
+            "id": "o1", "symbol": "AAPL", "side": "buy", "order_type": "market",
+            "status": "accepted", "filled_qty": "0", "time_in_force": "day"
+        }));
+        flaky(
+            &server,
+            "/orders",
+            "POST",
+            1,
+            ResponseTemplate::new(429).insert_header("Retry-After", "0"),
+            order,
+        )
+        .await;
+        let req = crate::types::OrderRequest {
+            symbol: "AAPL".into(),
+            qty: Some("1".into()),
+            side: "buy".into(),
+            order_type: "market".into(),
+            time_in_force: "day".into(),
+            ..Default::default()
+        };
+        retrying_client(&server).submit_order(&req).await.unwrap();
+        assert_eq!(requests_seen(&server).await, 2);
+    }
+
+    #[tokio::test]
+    async fn a_post_is_not_retried_on_5xx_so_an_order_cannot_be_placed_twice() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/orders"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let req = crate::types::OrderRequest {
+            symbol: "AAPL".into(),
+            qty: Some("1".into()),
+            side: "buy".into(),
+            order_type: "market".into(),
+            time_in_force: "day".into(),
+            ..Default::default()
+        };
+        let err = retrying_client(&server)
+            .submit_order(&req)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Api { status: 503, .. }), "{err:?}");
+        assert_eq!(requests_seen(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn watchlist_posts_follow_the_same_no_5xx_retry_rule() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/watchlists/w1"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert!(retrying_client(&server)
+            .add_to_watchlist("w1", "AAPL")
+            .await
+            .is_err());
+        assert_eq!(requests_seen(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn deletes_and_puts_are_retried_on_5xx() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/orders/o1",
+            "DELETE",
+            1,
+            ResponseTemplate::new(500),
+            ResponseTemplate::new(204),
+        )
+        .await;
+        retrying_client(&server).cancel_order("o1").await.unwrap();
+        assert_eq!(requests_seen(&server).await, 2);
+
+        let server = MockServer::start().await;
+        let wl = ResponseTemplate::new(200)
+            .set_body_json(json!({"id": "w1", "name": "n", "assets": []}));
+        flaky(
+            &server,
+            "/watchlists/w1",
+            "PUT",
+            1,
+            ResponseTemplate::new(502),
+            wl,
+        )
+        .await;
+        retrying_client(&server)
+            .replace_watchlist("w1", None, &[])
+            .await
+            .unwrap();
+        assert_eq!(requests_seen(&server).await, 2);
+    }
+
+    #[tokio::test]
+    async fn retry_after_longer_than_the_cap_is_cut_to_the_cap() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/account",
+            "GET",
+            1,
+            ResponseTemplate::new(429).insert_header("Retry-After", "3600"),
+            account_ok(),
+        )
+        .await;
+        let started = std::time::Instant::now();
+        retrying_client(&server).get_account().await.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "an hour-long Retry-After must be capped at max_delay"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_waits_at_least_half_the_base_delay() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/account",
+            "GET",
+            1,
+            ResponseTemplate::new(500),
+            account_ok(),
+        )
+        .await;
+        let started = std::time::Instant::now();
+        retrying_client(&server).get_account().await.unwrap();
+        // Jitter scales the 20 ms base between 10 ms and 20 ms.
+        assert!(started.elapsed() >= Duration::from_millis(10));
+    }
+
+    #[tokio::test]
+    async fn a_single_attempt_policy_never_retries() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/account"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let client =
+            AlpacaClient::new(paper_config(server.uri())).with_retry_policy(RetryPolicy::none());
+        assert!(client.get_account().await.is_err());
+        assert_eq!(requests_seen(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_larger_budget_is_honoured() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/account",
+            "GET",
+            4,
+            ResponseTemplate::new(500),
+            account_ok(),
+        )
+        .await;
+        let client = AlpacaClient::new(paper_config(server.uri())).with_retry_policy(RetryPolicy {
+            max_attempts: 5,
+            ..fast()
+        });
+        client.get_account().await.unwrap();
+        assert_eq!(requests_seen(&server).await, 5);
+    }
+
+    #[tokio::test]
+    async fn the_default_policy_makes_three_attempts() {
+        let server = MockServer::start().await;
+        flaky(
+            &server,
+            "/clock",
+            "GET",
+            2,
+            ResponseTemplate::new(500),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "is_open": true, "timestamp": "t", "next_open": "o", "next_close": "c"
+            })),
+        )
+        .await;
+        // Default delays are 250 ms and 500 ms before jitter, so this is quick
+        // enough to run for real.
+        AlpacaClient::new(paper_config(server.uri()))
+            .get_clock()
+            .await
+            .unwrap();
+        assert_eq!(requests_seen(&server).await, 3);
+    }
+
+    #[tokio::test]
+    async fn each_page_of_a_paged_call_is_retried_on_its_own() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param_is_missing("page_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": [{"c": 1.0}], "next_page_token": "p2"
+            })))
+            .mount(&server)
+            .await;
+        flaky(
+            &server,
+            "/stocks/AAPL/bars",
+            "GET",
+            1,
+            ResponseTemplate::new(500),
+            ResponseTemplate::new(200).set_body_json(json!({"bars": [{"c": 2.0}]})),
+        )
+        .await;
+        // The second page's first attempt hits the 500; the page-1 mock above
+        // only matches requests with no page_token.
+        let bars = retrying_client(&server)
+            .get_intraday_bars("AAPL")
+            .await
+            .unwrap();
+        assert_eq!(bars.len(), 2);
+    }
+
+    // ── retry_delay (the decision, without sleeping) ─────────────────────────
+
+    fn decide(method: Method, err: &Error, retry: u32) -> Option<Duration> {
+        let c = AlpacaClient::new(paper_config("http://x".into())).with_retry_policy(RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(100),
+            max_delay: Duration::from_secs(5),
+        });
+        c.retry_delay(&method, err, retry, u64::MAX)
+    }
+
+    fn api(status: u16) -> Error {
+        Error::Api {
+            status,
+            message: String::new(),
+        }
+    }
+
+    #[test]
+    fn only_429_and_5xx_are_retryable() {
+        assert!(decide(Method::GET, &api(500), 0).is_some());
+        assert!(decide(Method::GET, &api(599), 0).is_some());
+        assert!(decide(Method::GET, &Error::RateLimited { retry_after: None }, 0).is_some());
+        assert!(decide(Method::GET, &api(499), 0).is_none());
+        assert!(decide(Method::GET, &api(422), 0).is_none());
+        assert!(decide(Method::GET, &Error::Config("x".into()), 0).is_none());
+        let auth = Error::Auth {
+            status: 401,
+            message: String::new(),
+        };
+        assert!(decide(Method::GET, &auth, 0).is_none());
+    }
+
+    #[test]
+    fn the_last_attempt_is_not_followed_by_a_retry() {
+        // max_attempts is 3, so retries 0 and 1 happen and 2 does not.
+        assert!(decide(Method::GET, &api(500), 1).is_some());
+        assert!(decide(Method::GET, &api(500), 2).is_none());
+    }
+
+    #[test]
+    fn the_wait_grows_with_each_retry_and_retry_after_overrides_it() {
+        assert_eq!(
+            decide(Method::GET, &api(500), 0),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(
+            decide(Method::GET, &api(500), 1),
+            Some(Duration::from_millis(200))
+        );
+        let limited = Error::RateLimited {
+            retry_after: Some(Duration::from_secs(3)),
+        };
+        assert_eq!(
+            decide(Method::GET, &limited, 0),
+            Some(Duration::from_secs(3))
+        );
+        let huge = Error::RateLimited {
+            retry_after: Some(Duration::from_secs(900)),
+        };
+        assert_eq!(decide(Method::GET, &huge, 0), Some(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn post_is_retried_for_429_only() {
+        assert!(decide(Method::POST, &Error::RateLimited { retry_after: None }, 0).is_some());
+        assert!(decide(Method::POST, &api(500), 0).is_none());
+        assert!(decide(Method::POST, &api(503), 0).is_none());
+        assert!(decide(Method::PUT, &api(503), 0).is_some());
+        assert!(decide(Method::DELETE, &api(503), 0).is_some());
     }
 
     // ── Error paths shared by every endpoint ──────────────────────────────────

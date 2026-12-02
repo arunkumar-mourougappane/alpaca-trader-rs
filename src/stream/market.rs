@@ -95,7 +95,8 @@ async fn run_inner(
                     .await;
                 tokio::select! {
                     _ = cancel.cancelled() => return,
-                    _ = tokio::time::sleep(backoff) => {}
+                    // Jittered so streams that dropped together do not reconnect together.
+                    _ = tokio::time::sleep(crate::retry::jittered(backoff, crate::retry::random_u64())) => {}
                 }
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
