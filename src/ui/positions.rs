@@ -6,7 +6,8 @@ use ratatui::{
 };
 
 use crate::app::{App, PositionSortCol, SortDir};
-use crate::ui::formatting::{format_pct_ratio, format_price, header_cell};
+use crate::types::Decimal;
+use crate::ui::formatting::{format_pct_ratio, format_price, header_cell, round_cents};
 
 /// Return a header label with an ▲/▼ sort indicator appended when `active` is true.
 fn sorted_header(label: &str, active: bool, dir: SortDir) -> String {
@@ -15,6 +16,15 @@ fn sorted_header(label: &str, active: bool, dir: SortDir) -> String {
         format!("{label}{arrow}")
     } else {
         label.to_string()
+    }
+}
+
+/// Green for a gain or break-even, red for a loss.
+fn pnl_style(c: &crate::ui::theme::ThemeColors, pnl: Decimal) -> Style {
+    if pnl < Decimal::ZERO {
+        c.negative_style()
+    } else {
+        c.positive_style()
     }
 }
 
@@ -58,31 +68,11 @@ pub fn render(frame: &mut Frame, area: ratatui::layout::Rect, app: &mut App) {
     match sort_col {
         PositionSortCol::None => {}
         PositionSortCol::Symbol => sorted.sort_by(|a, b| a.symbol.cmp(&b.symbol)),
-        PositionSortCol::Qty => sorted.sort_by(|a, b| {
-            let av = a.qty.parse::<f64>().unwrap_or(0.0);
-            let bv = b.qty.parse::<f64>().unwrap_or(0.0);
-            av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
-        }),
-        PositionSortCol::AvgCost => sorted.sort_by(|a, b| {
-            let av = a.avg_entry_price.parse::<f64>().unwrap_or(0.0);
-            let bv = b.avg_entry_price.parse::<f64>().unwrap_or(0.0);
-            av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
-        }),
-        PositionSortCol::MarketValue => sorted.sort_by(|a, b| {
-            let av = a.market_value.parse::<f64>().unwrap_or(0.0);
-            let bv = b.market_value.parse::<f64>().unwrap_or(0.0);
-            av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
-        }),
-        PositionSortCol::UnrealizedPl => sorted.sort_by(|a, b| {
-            let av = a.unrealized_pl.trim().parse::<f64>().unwrap_or(0.0);
-            let bv = b.unrealized_pl.trim().parse::<f64>().unwrap_or(0.0);
-            av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
-        }),
-        PositionSortCol::Pct => sorted.sort_by(|a, b| {
-            let av = a.unrealized_plpc.parse::<f64>().unwrap_or(0.0);
-            let bv = b.unrealized_plpc.parse::<f64>().unwrap_or(0.0);
-            av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
-        }),
+        PositionSortCol::Qty => sorted.sort_by_key(|p| p.qty),
+        PositionSortCol::AvgCost => sorted.sort_by_key(|p| p.avg_entry_price),
+        PositionSortCol::MarketValue => sorted.sort_by_key(|p| p.market_value),
+        PositionSortCol::UnrealizedPl => sorted.sort_by_key(|p| p.unrealized_pl),
+        PositionSortCol::Pct => sorted.sort_by_key(|p| p.unrealized_plpc),
     }
     if sort_dir == SortDir::Desc {
         sorted.reverse();
@@ -96,44 +86,37 @@ pub fn render(frame: &mut Frame, area: ratatui::layout::Rect, app: &mut App) {
                 .quotes
                 .get(&p.symbol)
                 .and_then(|q| clean(q.ap).or_else(|| clean(q.bp)))
-                .map(|v| format!("${:.2}", v))
-                .unwrap_or_else(|| format_price(&p.current_price));
+                .and_then(|v| Decimal::try_from(v).ok())
+                .map(format_price)
+                .unwrap_or_else(|| format_price(p.current_price));
 
-            let pnl = p.unrealized_pl.trim().to_string();
-            let pnl_pct = format_pct_ratio(&p.unrealized_plpc);
-            let pnl_style = c.pnl_style(&pnl);
+            let pnl = p.unrealized_pl;
+            let pnl_pct = format_pct_ratio(p.unrealized_plpc);
+            let pnl_style = pnl_style(&c, pnl);
 
             Row::new(vec![
                 Cell::from(p.symbol.clone()).style(c.bold_style()),
-                Cell::from(p.qty.clone()),
-                Cell::from(format_price(&p.avg_entry_price)),
+                Cell::from(p.qty.normalize().to_string()),
+                Cell::from(format_price(p.avg_entry_price)),
                 Cell::from(cur_price),
-                Cell::from(format_price(&p.market_value)),
-                Cell::from(format_price(&pnl)).style(pnl_style),
+                Cell::from(format_price(p.market_value)),
+                Cell::from(format_price(pnl)).style(pnl_style),
                 Cell::from(pnl_pct).style(pnl_style),
             ])
         })
         .collect();
 
     // ── Totals footer row ─────────────────────────────────────────────────
-    let total_value: f64 = app
-        .positions
-        .iter()
-        .filter_map(|p| p.market_value.parse::<f64>().ok())
-        .sum();
-    let total_pnl: f64 = app
-        .positions
-        .iter()
-        .filter_map(|p| p.unrealized_pl.parse::<f64>().ok())
-        .sum();
+    let total_value: Decimal = app.positions.iter().map(|p| p.market_value).sum();
+    let total_pnl: Decimal = app.positions.iter().map(|p| p.unrealized_pl).sum();
     // cost basis = market_value - unrealized_pl; avoid division by zero
     let total_cost = total_value - total_pnl;
-    let total_pct = if total_cost != 0.0 {
-        total_pnl / total_cost * 100.0
+    let total_pct = if total_cost.is_zero() {
+        Decimal::ZERO
     } else {
-        0.0
+        total_pnl / total_cost * Decimal::ONE_HUNDRED
     };
-    let footer_pnl_style = if total_pnl >= 0.0 {
+    let footer_pnl_style = if total_pnl >= Decimal::ZERO {
         c.positive_style()
     } else {
         c.negative_style()
@@ -145,13 +128,13 @@ pub fn render(frame: &mut Frame, area: ratatui::layout::Rect, app: &mut App) {
             Cell::from(""),
             Cell::from(""),
             Cell::from(""),
-            Cell::from(format!("${:.2}", total_value)).style(c.bold_style()),
+            Cell::from(format_price(total_value)).style(c.bold_style()),
             Cell::from({
-                let sign = if total_pnl >= 0.0 { "+" } else { "-" };
-                format!("{}${:.2}", sign, total_pnl.abs())
+                let sign = if total_pnl >= Decimal::ZERO { "+" } else { "-" };
+                format!("{}${:.2}", sign, round_cents(total_pnl).abs())
             })
             .style(footer_pnl_style),
-            Cell::from(format!("{:+.2}%", total_pct)).style(footer_pnl_style),
+            Cell::from(format!("{:+.2}%", round_cents(total_pct))).style(footer_pnl_style),
         ])
         .style(Style::default()),
     );
@@ -184,16 +167,17 @@ mod tests {
     use crate::app::test_helpers::make_test_app;
     use crate::types::Position;
     use crate::ui::test_helpers::render_to_string;
+    use rust_decimal_macros::dec;
 
     fn make_position(symbol: &str, pnl: &str) -> Position {
         Position {
             symbol: symbol.into(),
-            qty: "10".into(),
-            avg_entry_price: "100.00".into(),
-            current_price: "110.00".into(),
-            market_value: "1100.00".into(),
-            unrealized_pl: pnl.into(),
-            unrealized_plpc: "0.10".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(100.00),
+            current_price: dec!(110.00),
+            market_value: dec!(1100.00),
+            unrealized_pl: pnl.parse().unwrap(),
+            unrealized_plpc: dec!(0.10),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }
@@ -342,12 +326,12 @@ mod tests {
         // market_value == unrealized_pl → cost basis = 0, avoid division by zero
         app.positions.push(Position {
             symbol: "ZERO".into(),
-            qty: "1".into(),
-            avg_entry_price: "0.00".into(),
-            current_price: "100.00".into(),
-            market_value: "100.00".into(),
-            unrealized_pl: "100.00".into(),
-            unrealized_plpc: "0.0".into(),
+            qty: dec!(1),
+            avg_entry_price: dec!(0.00),
+            current_price: dec!(100.00),
+            market_value: dec!(100.00),
+            unrealized_pl: dec!(100.00),
+            unrealized_plpc: dec!(0.0),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -359,31 +343,27 @@ mod tests {
     }
 
     #[test]
-    fn positions_fmt_dollar_invalid_passthrough() {
+    fn positions_fmt_dollar_valid() {
         assert_eq!(
-            crate::ui::formatting::format_dollar("not-a-number"),
-            "not-a-number"
+            crate::ui::formatting::format_dollar(dec!(123.456)),
+            "123.46"
         );
     }
 
     #[test]
-    fn positions_fmt_dollar_valid() {
-        assert_eq!(crate::ui::formatting::format_dollar("123.456"), "123.46");
-    }
-
-    #[test]
     fn positions_fmt_pct_valid() {
-        assert_eq!(crate::ui::formatting::format_pct_ratio("0.05"), "+5.00%");
+        assert_eq!(
+            crate::ui::formatting::format_pct_ratio(dec!(0.05)),
+            "+5.00%"
+        );
     }
 
     #[test]
     fn positions_fmt_pct_negative() {
-        assert_eq!(crate::ui::formatting::format_pct_ratio("-0.025"), "-2.50%");
-    }
-
-    #[test]
-    fn positions_fmt_pct_invalid() {
-        assert_eq!(crate::ui::formatting::format_pct_ratio("n/a"), "n/a");
+        assert_eq!(
+            crate::ui::formatting::format_pct_ratio(dec!(-0.025)),
+            "-2.50%"
+        );
     }
 
     // ── Sort indicator tests ───────────────────────────────────────────────────
@@ -483,12 +463,12 @@ mod tests {
     fn make_position_with_qty(symbol: &str, qty: &str) -> Position {
         Position {
             symbol: symbol.into(),
-            qty: qty.into(),
-            avg_entry_price: "100.00".into(),
-            current_price: "110.00".into(),
-            market_value: "1100.00".into(),
-            unrealized_pl: "100.00".into(),
-            unrealized_plpc: "0.10".into(),
+            qty: qty.parse().unwrap(),
+            avg_entry_price: dec!(100.00),
+            current_price: dec!(110.00),
+            market_value: dec!(1100.00),
+            unrealized_pl: dec!(100.00),
+            unrealized_plpc: dec!(0.10),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }
@@ -504,12 +484,12 @@ mod tests {
     ) -> Position {
         Position {
             symbol: symbol.into(),
-            qty: qty.into(),
-            avg_entry_price: avg.into(),
-            current_price: "110.00".into(),
-            market_value: mkt.into(),
-            unrealized_pl: pnl.into(),
-            unrealized_plpc: pct.into(),
+            qty: qty.parse().unwrap(),
+            avg_entry_price: avg.parse().unwrap(),
+            current_price: dec!(110.00),
+            market_value: mkt.parse().unwrap(),
+            unrealized_pl: pnl.parse().unwrap(),
+            unrealized_plpc: pct.parse().unwrap(),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }

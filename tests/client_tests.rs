@@ -3,6 +3,7 @@ use alpaca_trader_rs::{
     config::{AlpacaConfig, AlpacaEnv},
     types::OrderRequest,
 };
+use rust_decimal_macros::dec;
 use serde_json::json;
 use wiremock::{
     matchers::{header, method, path, query_param},
@@ -192,8 +193,8 @@ async fn get_account_deserializes_all_fields() {
     let acc = client.get_account().await.unwrap();
 
     assert_eq!(acc.status, "ACTIVE");
-    assert_eq!(acc.equity, "100000");
-    assert_eq!(acc.buying_power, "200000");
+    assert_eq!(acc.equity, dec!(100000));
+    assert_eq!(acc.buying_power, dec!(200000));
     assert_eq!(acc.daytrade_count, Some(0));
     assert_eq!(acc.pattern_day_trader, Some(false));
 }
@@ -252,7 +253,7 @@ async fn get_positions_populated_deserializes() {
     let positions = client.get_positions().await.unwrap();
     assert_eq!(positions.len(), 1);
     assert_eq!(positions[0].symbol, "AAPL");
-    assert_eq!(positions[0].qty, "10");
+    assert_eq!(positions[0].qty, dec!(10));
 }
 
 // ── get_orders ────────────────────────────────────────────────────────────────
@@ -296,7 +297,7 @@ async fn get_orders_notional_order_qty_is_none() {
     let client = AlpacaClient::new(test_config(server.uri()));
     let orders = client.get_orders("all").await.unwrap();
     assert!(orders[0].qty.is_none());
-    assert_eq!(orders[0].notional.as_deref(), Some("500"));
+    assert_eq!(orders[0].notional, Some(dec!(500)));
 }
 
 // ── submit_order ──────────────────────────────────────────────────────────────
@@ -314,12 +315,12 @@ async fn submit_order_posts_to_correct_path() {
     let client = AlpacaClient::new(test_config(server.uri()));
     let req = OrderRequest {
         symbol: "AAPL".into(),
-        qty: Some("10".into()),
+        qty: Some(dec!(10)),
         notional: None,
         side: "buy".into(),
         order_type: "limit".into(),
         time_in_force: "day".into(),
-        limit_price: Some("185.00".into()),
+        limit_price: Some(dec!(185.00)),
         ..Default::default()
     };
     let order = client.submit_order(&req).await.unwrap();

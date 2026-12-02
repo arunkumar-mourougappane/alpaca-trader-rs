@@ -441,14 +441,13 @@ fn handle_account_key(app: &mut App, key: crossterm::event::KeyEvent) {
 fn fill_notification_text(order: &crate::types::Order, event_type: &str) -> Option<String> {
     let side = order.side.to_uppercase();
     let symbol = &order.symbol;
-    let qty = order.qty.as_deref().unwrap_or("?");
-    let filled_qty = &order.filled_qty;
+    let qty = order.qty.map_or_else(|| "?".to_string(), |q| q.to_string());
+    let filled_qty = order.filled_qty;
 
     match event_type {
         "fill" => {
             let price_suffix = order
                 .filled_avg_price
-                .as_deref()
                 .map(|p| format!(" @ ${p}"))
                 .unwrap_or_default();
             Some(format!("✓ {side} {qty} {symbol} filled{price_suffix}"))
@@ -456,7 +455,6 @@ fn fill_notification_text(order: &crate::types::Order, event_type: &str) -> Opti
         "partial_fill" => {
             let price_suffix = order
                 .filled_avg_price
-                .as_deref()
                 .map(|p| format!(" @ ${p}"))
                 .unwrap_or_default();
             Some(format!(
@@ -597,6 +595,7 @@ mod tests {
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
     use ratatui::layout::Rect;
+    use rust_decimal_macros::dec;
 
     fn key(code: KeyCode) -> Event {
         Event::Input(KeyEvent::new(code, KeyModifiers::NONE))
@@ -656,7 +655,7 @@ mod tests {
     fn account_updated_sets_account_and_pushes_equity() {
         let mut app = make_test_app();
         let acc = AccountInfo {
-            equity: "500".into(),
+            equity: dec!(500),
             status: "ACTIVE".into(),
             ..Default::default()
         };
@@ -677,12 +676,12 @@ mod tests {
         let mut app = make_test_app();
         let pos = vec![crate::types::Position {
             symbol: "AAPL".into(),
-            qty: "10".into(),
-            avg_entry_price: "100".into(),
-            current_price: "110".into(),
-            market_value: "1100".into(),
-            unrealized_pl: "100".into(),
-            unrealized_plpc: "0.1".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(100),
+            current_price: dec!(110),
+            market_value: dec!(1100),
+            unrealized_pl: dec!(100),
+            unrealized_plpc: dec!(0.1),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }];
@@ -1925,7 +1924,7 @@ mod tests {
         use crate::types::AccountInfo;
         let (mut app, mut cmd_rx) = app_with_rx();
         app.account = Some(AccountInfo {
-            buying_power: "100000".into(),
+            buying_power: dec!(100000),
             ..Default::default()
         });
         app.clock = Some(open_clock());
@@ -1952,7 +1951,7 @@ mod tests {
         use crate::types::AccountInfo;
         let (mut app, mut cmd_rx) = app_with_rx();
         app.account = Some(AccountInfo {
-            buying_power: "100000".into(),
+            buying_power: dec!(100000),
             ..Default::default()
         });
         let mut state = OrderEntryState::new("TSLA".into());
@@ -2378,7 +2377,7 @@ mod tests {
         use crate::app::{OrderEntryState, OrderField};
         use crate::types::AccountInfo;
         app.account = Some(AccountInfo {
-            buying_power: "100000".into(),
+            buying_power: dec!(100000),
             ..Default::default()
         });
         let mut state = OrderEntryState::new("AAPL".into());
@@ -2506,7 +2505,7 @@ mod tests {
         use crate::app::{OrderEntryState, OrderField};
         use crate::types::AccountInfo;
         app.account = Some(AccountInfo {
-            buying_power: "100000".into(),
+            buying_power: dec!(100000),
             ..Default::default()
         });
         let mut state = OrderEntryState::new("AAPL".into());
@@ -2585,7 +2584,7 @@ mod tests {
         use crate::types::AccountInfo;
         let (mut app, _rx) = app_with_capacity(4);
         app.account = Some(AccountInfo {
-            buying_power: "500".into(), // 10 × 100 = 1000 > 500
+            buying_power: dec!(500), // 10 × 100 = 1000 > 500
             ..Default::default()
         });
         let state = order_entry_submit_state("AAPL");
@@ -2602,7 +2601,7 @@ mod tests {
         use crate::types::AccountInfo;
         let (mut app, mut cmd_rx) = app_with_rx();
         app.account = Some(AccountInfo {
-            buying_power: "100000".into(),
+            buying_power: dec!(100000),
             ..Default::default()
         });
         let state = order_entry_submit_state("AAPL");
@@ -2769,12 +2768,12 @@ mod tests {
         app.active_tab = Tab::Positions;
         app.positions = vec![crate::types::Position {
             symbol: "AAPL".into(),
-            qty: "10".into(),
-            avg_entry_price: "150.00".into(),
-            current_price: "155.00".into(),
-            market_value: "1550.00".into(),
-            unrealized_pl: "50.00".into(),
-            unrealized_plpc: "0.033".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(150.00),
+            current_price: dec!(155.00),
+            market_value: dec!(1550.00),
+            unrealized_pl: dec!(50.00),
+            unrealized_plpc: dec!(0.033),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }];
@@ -3003,7 +3002,7 @@ mod tests {
         use crate::types::AccountInfo;
         let (mut app, mut cmd_rx) = app_with_rx();
         app.account = Some(AccountInfo {
-            buying_power: "100000".into(),
+            buying_power: dec!(100000),
             ..Default::default()
         });
         let mut state = OrderEntryState::new("AAPL".into());
@@ -3130,12 +3129,12 @@ mod tests {
         // Add a second position so j can move
         app.positions.push(crate::types::Position {
             symbol: "TSLA".into(),
-            qty: "5".into(),
-            avg_entry_price: "200.00".into(),
-            current_price: "210.00".into(),
-            market_value: "1050.00".into(),
-            unrealized_pl: "50.00".into(),
-            unrealized_plpc: "0.05".into(),
+            qty: dec!(5),
+            avg_entry_price: dec!(200.00),
+            current_price: dec!(210.00),
+            market_value: dec!(1050.00),
+            unrealized_pl: dec!(50.00),
+            unrealized_plpc: dec!(0.05),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -3163,12 +3162,12 @@ mod tests {
         // Add a second position so we can meaningfully test jump-to-top
         app.positions.push(crate::types::Position {
             symbol: "TSLA".into(),
-            qty: "5".into(),
-            avg_entry_price: "200.00".into(),
-            current_price: "210.00".into(),
-            market_value: "1050.00".into(),
-            unrealized_pl: "50.00".into(),
-            unrealized_plpc: "0.05".into(),
+            qty: dec!(5),
+            avg_entry_price: dec!(200.00),
+            current_price: dec!(210.00),
+            market_value: dec!(1050.00),
+            unrealized_pl: dec!(50.00),
+            unrealized_plpc: dec!(0.05),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -3189,12 +3188,12 @@ mod tests {
         let (mut app, _rx) = positions_app();
         app.positions.push(crate::types::Position {
             symbol: "TSLA".into(),
-            qty: "5".into(),
-            avg_entry_price: "200.00".into(),
-            current_price: "210.00".into(),
-            market_value: "1050.00".into(),
-            unrealized_pl: "50.00".into(),
-            unrealized_plpc: "0.05".into(),
+            qty: dec!(5),
+            avg_entry_price: dec!(200.00),
+            current_price: dec!(210.00),
+            market_value: dec!(1050.00),
+            unrealized_pl: dec!(50.00),
+            unrealized_plpc: dec!(0.05),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -3296,7 +3295,7 @@ mod tests {
         use crate::types::AccountInfo;
         let (mut app, mut cmd_rx) = app_with_rx();
         app.account = Some(AccountInfo {
-            buying_power: "100000".into(),
+            buying_power: dec!(100000),
             ..Default::default()
         });
         let mut state = OrderEntryState::new("AAPL".into());
@@ -3470,12 +3469,12 @@ mod tests {
         let (mut app, _rx) = positions_app();
         app.positions.push(crate::types::Position {
             symbol: "TSLA".into(),
-            qty: "5".into(),
-            avg_entry_price: "200.00".into(),
-            current_price: "210.00".into(),
-            market_value: "1050.00".into(),
-            unrealized_pl: "50.00".into(),
-            unrealized_plpc: "0.05".into(),
+            qty: dec!(5),
+            avg_entry_price: dec!(200.00),
+            current_price: dec!(210.00),
+            market_value: dec!(1050.00),
+            unrealized_pl: dec!(50.00),
+            unrealized_plpc: dec!(0.05),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -3765,7 +3764,7 @@ mod tests {
     #[test]
     fn fill_notification_fill_with_price() {
         let order = Order {
-            filled_avg_price: Some("173.42".into()),
+            filled_avg_price: Some(dec!(173.42)),
             ..make_order("o1", "filled")
         };
         let msg = fill_notification_text(&order, "fill").unwrap();
@@ -3782,8 +3781,8 @@ mod tests {
     #[test]
     fn fill_notification_partial_fill_with_price() {
         let order = Order {
-            filled_qty: "5".into(),
-            filled_avg_price: Some("173.40".into()),
+            filled_qty: dec!(5),
+            filled_avg_price: Some(dec!(173.40)),
             ..make_order("o1", "partially_filled")
         };
         let msg = fill_notification_text(&order, "partial_fill").unwrap();
@@ -3793,7 +3792,7 @@ mod tests {
     #[test]
     fn fill_notification_partial_fill_without_price() {
         let order = Order {
-            filled_qty: "3".into(),
+            filled_qty: dec!(3),
             ..make_order("o1", "partially_filled")
         };
         let msg = fill_notification_text(&order, "partial_fill").unwrap();
@@ -3840,7 +3839,7 @@ mod tests {
         let mut app = make_test_app();
         app.prefs.notifications.fill_notifications_enabled = true;
         let order = Order {
-            filled_avg_price: Some("173.42".into()),
+            filled_avg_price: Some(dec!(173.42)),
             ..make_order("o1", "filled")
         };
         update(
@@ -3862,7 +3861,7 @@ mod tests {
         let mut app = make_test_app();
         app.prefs.notifications.fill_notifications_enabled = false;
         let order = Order {
-            filled_avg_price: Some("173.42".into()),
+            filled_avg_price: Some(dec!(173.42)),
             ..make_order("o1", "filled")
         };
         update(
@@ -3920,12 +3919,12 @@ mod tests {
     fn make_position(symbol: &str, qty: &str, price: &str) -> crate::types::Position {
         crate::types::Position {
             symbol: symbol.into(),
-            qty: qty.into(),
-            avg_entry_price: price.into(),
-            current_price: price.into(),
-            market_value: "0".into(),
-            unrealized_pl: "0".into(),
-            unrealized_plpc: "0".into(),
+            qty: qty.parse().unwrap(),
+            avg_entry_price: price.parse().unwrap(),
+            current_price: price.parse().unwrap(),
+            market_value: dec!(0),
+            unrealized_pl: dec!(0),
+            unrealized_plpc: dec!(0),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }
@@ -3935,7 +3934,7 @@ mod tests {
     fn market_quote_pushes_equity_when_positions_present() {
         let mut app = make_test_app();
         app.account = Some(crate::types::AccountInfo {
-            cash: "0.00".into(),
+            cash: dec!(0.00),
             ..Default::default()
         });
         app.positions = vec![make_position("AAPL", "10", "150.00")];
@@ -5147,15 +5146,15 @@ mod tests {
             id: id.into(),
             symbol: symbol.into(),
             side: side.into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: Some(at.into()),
             filled_at: Some(at.into()),
-            filled_qty: "1".into(),
-            filled_avg_price: Some(price.into()),
+            filled_qty: dec!(1),
+            filled_avg_price: Some(price.parse().unwrap()),
             time_in_force: "day".into(),
         }
     }
@@ -5246,7 +5245,7 @@ mod tests {
         assert!(app.history.loaded && !app.history.loading);
         assert!(app.history.truncated);
         assert_eq!(app.history.trades.len(), 2);
-        assert_eq!(app.history.trades[0].pnl, Some(10.0));
+        assert_eq!(app.history.trades[0].pnl, Some(dec!(10)));
         // Loaded: staying on the tab must not fetch again.
         update(&mut app, Event::Tick);
         assert!(rx.try_recv().is_err());

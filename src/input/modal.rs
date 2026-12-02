@@ -9,7 +9,16 @@ use crate::commands::Command;
 use crate::config::DataFeed;
 use crate::credentials::save_to_keychain;
 use crate::prefs::{AppPrefs, ChartMarker};
-use crate::types::PriceAlert;
+use crate::types::{Decimal, PriceAlert};
+
+/// The amount typed into an order field, or `None` when it is empty.
+///
+/// The submit path validates every field first, so a non-empty field here
+/// always parses; anything that somehow does not is left out of the request
+/// rather than sent as something else.
+fn parse_amount(text: &str) -> Option<Decimal> {
+    text.trim().parse().ok()
+}
 
 /// Move the news highlight down one headline for `symbol`, clamped to the list.
 fn scroll_news_down(app: &mut App, symbol: &str) {
@@ -245,7 +254,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                         let ctx = crate::input::validation::Preflight::gather(app, &state);
                         // Unknown buying power skips the hard total check; the
                         // pre-flight notice below says it was skipped.
-                        let buying_power = ctx.buying_power.unwrap_or(f64::INFINITY);
+                        let buying_power = ctx.buying_power.unwrap_or(Decimal::MAX);
                         let market_open = app.clock.as_ref().map(|c| c.is_open).unwrap_or(true);
                         let extended_hours_ok = app
                             .clock
@@ -284,40 +293,20 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                             match &state.order_type {
                                 FullOrderType::Market => (None, None, None, None),
                                 FullOrderType::Limit => {
-                                    let p = if state.price_input.is_empty() {
-                                        None
-                                    } else {
-                                        Some(state.price_input.clone())
-                                    };
+                                    let p = parse_amount(&state.price_input);
                                     (p, None, None, None)
                                 }
                                 FullOrderType::Stop => {
-                                    let sp = if state.stop_price_input.is_empty() {
-                                        None
-                                    } else {
-                                        Some(state.stop_price_input.clone())
-                                    };
+                                    let sp = parse_amount(&state.stop_price_input);
                                     (None, sp, None, None)
                                 }
                                 FullOrderType::StopLimit => {
-                                    let p = if state.price_input.is_empty() {
-                                        None
-                                    } else {
-                                        Some(state.price_input.clone())
-                                    };
-                                    let sp = if state.stop_price_input.is_empty() {
-                                        None
-                                    } else {
-                                        Some(state.stop_price_input.clone())
-                                    };
+                                    let p = parse_amount(&state.price_input);
+                                    let sp = parse_amount(&state.stop_price_input);
                                     (p, sp, None, None)
                                 }
                                 FullOrderType::TrailingStop => {
-                                    let amount = if state.trail_input.is_empty() {
-                                        None
-                                    } else {
-                                        Some(state.trail_input.clone())
-                                    };
+                                    let amount = parse_amount(&state.trail_input);
                                     match state.trail_type {
                                         TrailType::Price => (None, None, amount, None),
                                         TrailType::Percent => (None, None, None, amount),
@@ -334,11 +323,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                                 symbol: state.symbol.clone(),
                                 side: state.side.as_str().into(),
                                 order_type: state.order_type.as_str().into(),
-                                qty: if state.qty_input.is_empty() {
-                                    None
-                                } else {
-                                    Some(state.qty_input.clone())
-                                },
+                                qty: parse_amount(&state.qty_input),
                                 limit_price,
                                 stop_price,
                                 trail_price,
@@ -346,24 +331,18 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                                 time_in_force: if state.gtc_order { "gtc" } else { "day" }.into(),
                                 extended_hours: state.extended_hours
                                     && state.order_type == FullOrderType::Limit,
-                                take_profit_price: if bracket_eligible
-                                    && !state.take_profit_price.is_empty()
-                                {
-                                    Some(state.take_profit_price.clone())
+                                take_profit_price: if bracket_eligible {
+                                    parse_amount(&state.take_profit_price)
                                 } else {
                                     None
                                 },
-                                stop_loss_price: if bracket_eligible
-                                    && !state.stop_loss_price.is_empty()
-                                {
-                                    Some(state.stop_loss_price.clone())
+                                stop_loss_price: if bracket_eligible {
+                                    parse_amount(&state.stop_loss_price)
                                 } else {
                                     None
                                 },
-                                stop_loss_limit_price: if bracket_eligible
-                                    && !state.stop_loss_limit_price.is_empty()
-                                {
-                                    Some(state.stop_loss_limit_price.clone())
+                                stop_loss_limit_price: if bracket_eligible {
+                                    parse_amount(&state.stop_loss_limit_price)
                                 } else {
                                     None
                                 },
@@ -1339,6 +1318,7 @@ fn apply_text_edit(state: &mut PrefsState, buf: &str) {
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rust_decimal_macros::dec;
 
     use crate::app::test_helpers::{make_test_app, make_watchlist};
     use crate::app::{ConfirmAction, Modal};
@@ -3139,7 +3119,7 @@ mod tests {
         use crate::types::AccountInfo;
         let mut app = make_order_entry(OrderField::Submit);
         app.account = Some(AccountInfo {
-            buying_power: "100000.00".into(),
+            buying_power: dec!(100000.00),
             ..Default::default()
         });
         {
@@ -3182,7 +3162,7 @@ mod tests {
         use crate::types::AccountInfo;
         let mut app = make_order_entry(OrderField::Submit);
         app.account = Some(AccountInfo {
-            buying_power: "100000.00".into(),
+            buying_power: dec!(100000.00),
             ..Default::default()
         });
         {
@@ -4781,8 +4761,8 @@ mod tests {
             symbol_tx,
         );
         app.account = Some(AccountInfo {
-            buying_power: "10000".into(),
-            equity: "10000".into(),
+            buying_power: dec!(10000),
+            equity: dec!(10000),
             ..Default::default()
         });
         app.clock = Some(MarketClock {
@@ -4808,7 +4788,7 @@ mod tests {
     fn make_round_trip_risky(app: &mut crate::app::App) {
         let mut sold = crate::app::test_helpers::make_order("s1", "filled");
         sold.side = "sell".into();
-        sold.filled_qty = "5".into();
+        sold.filled_qty = dec!(5);
         sold.filled_at = Some("2026-12-02T15:00:00Z".into());
         app.orders = vec![sold];
         app.account.as_mut().unwrap().daytrade_count = Some(3);
@@ -4918,7 +4898,7 @@ mod tests {
         make_round_trip_risky(&mut app);
         press(&mut app, KeyCode::Enter);
         // The user edits nothing, but the order total now exceeds buying power.
-        app.account.as_mut().unwrap().buying_power = "50".into();
+        app.account.as_mut().unwrap().buying_power = dec!(50);
         press(&mut app, KeyCode::Enter);
         assert!(app.current_status_text().contains("exceeds buying power"));
         assert!(rx.try_recv().is_err());
@@ -4933,18 +4913,6 @@ mod tests {
         let status = app.current_status_text();
         assert!(status.starts_with("Submitting order… ("), "{status}");
         assert!(status.contains("clock unavailable"), "{status}");
-    }
-
-    #[test]
-    fn unparsable_buying_power_is_reported_not_treated_as_zero() {
-        let (mut app, mut rx) = submit_app(limit_buy());
-        app.account.as_mut().unwrap().buying_power = "N/A".into();
-        press(&mut app, KeyCode::Enter);
-        // Before, this was rejected with "exceeds buying power $0.00".
-        assert!(rx.try_recv().is_ok());
-        assert!(app
-            .current_status_text()
-            .contains("Buying power unavailable"));
     }
 
     #[test]
@@ -4977,7 +4945,7 @@ mod tests {
         let (mut app, mut rx) = submit_app(state);
         // A same-day buy, but the account reports no day-trade data at all.
         let mut bought = crate::app::test_helpers::make_order("b1", "filled");
-        bought.filled_qty = "5".into();
+        bought.filled_qty = dec!(5);
         bought.filled_at = Some("2026-12-02T15:00:00Z".into());
         app.orders = vec![bought];
         press(&mut app, KeyCode::Enter);

@@ -96,6 +96,7 @@ pub(crate) mod test_helpers {
     use super::*;
     use crate::config::{AlpacaConfig, AlpacaEnv};
     use crate::types::{Asset, Order, Watchlist};
+    use rust_decimal_macros::dec;
 
     pub fn make_test_app() -> App {
         let (command_tx, _) = tokio::sync::mpsc::channel(1);
@@ -121,14 +122,14 @@ pub(crate) mod test_helpers {
             id: id.into(),
             symbol: "AAPL".into(),
             side: "buy".into(),
-            qty: Some("10".into()),
+            qty: Some(dec!(10)),
             notional: None,
             order_type: "limit".into(),
             limit_price: None,
             status: status.into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         }
@@ -164,10 +165,20 @@ use crate::commands::Command;
 use crate::config::{AlpacaConfig, AlpacaEnv};
 use crate::prefs::AppPrefs;
 use crate::types::{
-    AccountInfo, MarketClock, NewsArticle, Order, Position, PriceAlert, Quote, Snapshot, Watchlist,
-    WatchlistSummary,
+    AccountInfo, Decimal, MarketClock, NewsArticle, Order, Position, PriceAlert, Quote, Snapshot,
+    Watchlist, WatchlistSummary,
 };
 use crate::ui::theme::Theme;
+
+/// `amount` in whole cents, rounded, for the equity sparkline. `None` when it
+/// is negative or too large for a `u64`.
+pub(crate) fn to_cents(amount: Decimal) -> Option<u64> {
+    use rust_decimal::prelude::ToPrimitive;
+    use rust_decimal::RoundingStrategy::MidpointAwayFromZero;
+    (amount * Decimal::ONE_HUNDRED)
+        .round_dp_with_strategy(0, MidpointAwayFromZero)
+        .to_u64()
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tab {
@@ -1360,12 +1371,10 @@ impl App {
         if self.equity_range != EquityRange::OneDay {
             return;
         }
-        if let Some(account) = &self.account {
-            if let Ok(v) = account.equity.parse::<f64>() {
-                self.equity_history.push((v * 100.0) as u64);
-                if self.equity_history.len() > 120 {
-                    self.equity_history.remove(0);
-                }
+        if let Some(cents) = self.account.as_ref().and_then(|a| to_cents(a.equity)) {
+            self.equity_history.push(cents);
+            if self.equity_history.len() > 120 {
+                self.equity_history.remove(0);
             }
         }
     }
@@ -1400,34 +1409,27 @@ impl App {
             return;
         }
 
-        let position_value: f64 = self
+        let position_value: Decimal = self
             .positions
             .iter()
             .filter_map(|p| {
-                let qty = p.qty.parse::<f64>().ok()?;
                 // Prefer live quote (ask then bid), fall back to last REST price.
-                // Note: If the market is closed, live quotes can return 0.0. To prevent zero-equity calculation bugs,
-                // we can filter out non-positive values, e.g.:
-                //     .and_then(|q| q.ap.or(q.bp).filter(|&v| v > 0.0))
-                //     .or_else(|| p.current_price.parse::<f64>().ok().filter(|&v| v > 0.0))
-                let price = self
+                // If the market is closed, live quotes can return 0.0; non-positive
+                // prices are skipped so they cannot zero the estimate.
+                let live = self
                     .quotes
                     .get(&p.symbol)
                     .and_then(|q| q.ap.or(q.bp).filter(|&v| v > 0.0))
-                    .or_else(|| p.current_price.parse::<f64>().ok().filter(|&v| v > 0.0))?;
-                Some(qty * price)
+                    .and_then(|v| Decimal::try_from(v).ok());
+                let price = live.or(Some(p.current_price).filter(|v| *v > Decimal::ZERO))?;
+                Some(p.qty * price)
             })
             .sum();
 
-        let cash: f64 = self
-            .account
-            .as_ref()
-            .and_then(|a| a.cash.parse::<f64>().ok())
-            .unwrap_or(0.0);
+        let cash = self.account.as_ref().map_or(Decimal::ZERO, |a| a.cash);
 
-        let equity = cash + position_value;
-        if equity > 0.0 {
-            self.equity_history.push((equity * 100.0) as u64);
+        if let Some(cents) = to_cents(cash + position_value).filter(|c| *c > 0) {
+            self.equity_history.push(cents);
             if self.equity_history.len() > 120 {
                 self.equity_history.remove(0);
             }
@@ -1516,6 +1518,7 @@ mod tests {
     use super::test_helpers::*;
     use super::*;
     use crate::types::AccountInfo;
+    use rust_decimal_macros::dec;
 
     // ── PrefsSection ─────────────────────────────────────────────────────────
 
@@ -2005,7 +2008,7 @@ mod tests {
     fn push_equity_parses_and_appends_cents() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            equity: "1000.50".into(),
+            equity: dec!(1000.50),
             ..Default::default()
         });
         app.push_equity();
@@ -2016,7 +2019,7 @@ mod tests {
     fn push_equity_caps_at_120_entries() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            equity: "1".into(),
+            equity: dec!(1),
             ..Default::default()
         });
         for _ in 0..121 {
@@ -2026,14 +2029,25 @@ mod tests {
     }
 
     #[test]
-    fn push_equity_ignores_non_numeric_string() {
+    fn push_equity_ignores_a_negative_equity() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            equity: "N/A".into(),
+            equity: dec!(-5),
             ..Default::default()
         });
         app.push_equity();
         assert!(app.equity_history.is_empty());
+    }
+
+    #[test]
+    fn push_equity_stores_whole_cents() {
+        let mut app = make_test_app();
+        app.account = Some(AccountInfo {
+            equity: dec!(1234.565),
+            ..Default::default()
+        });
+        app.push_equity();
+        assert_eq!(app.equity_history, vec![123_457]);
     }
 
     #[test]
@@ -2052,12 +2066,12 @@ mod tests {
     ) -> crate::types::Position {
         crate::types::Position {
             symbol: symbol.into(),
-            qty: qty.into(),
-            avg_entry_price: current_price.into(),
-            current_price: current_price.into(),
-            market_value: "0".into(),
-            unrealized_pl: "0".into(),
-            unrealized_plpc: "0".into(),
+            qty: qty.parse().unwrap(),
+            avg_entry_price: current_price.parse().unwrap(),
+            current_price: current_price.parse().unwrap(),
+            market_value: dec!(0),
+            unrealized_pl: dec!(0),
+            unrealized_plpc: dec!(0),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }
@@ -2067,7 +2081,7 @@ mod tests {
     fn push_equity_from_quotes_no_positions_is_noop() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "10000.00".into(),
+            cash: dec!(10000.00),
             ..Default::default()
         });
         app.push_equity_from_quotes();
@@ -2078,7 +2092,7 @@ mod tests {
     fn push_equity_from_quotes_uses_live_quote_ask_price() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "0.00".into(),
+            cash: dec!(0.00),
             ..Default::default()
         });
         app.positions = vec![make_position_with_price("AAPL", "10", "150.00")];
@@ -2100,7 +2114,7 @@ mod tests {
     fn push_equity_from_quotes_falls_back_to_bid_when_no_ask() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "0.00".into(),
+            cash: dec!(0.00),
             ..Default::default()
         });
         app.positions = vec![make_position_with_price("TSLA", "5", "300.00")];
@@ -2122,7 +2136,7 @@ mod tests {
     fn push_equity_from_quotes_falls_back_to_current_price_when_no_quote() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "0.00".into(),
+            cash: dec!(0.00),
             ..Default::default()
         });
         app.positions = vec![make_position_with_price("NVDA", "2", "400.00")];
@@ -2136,7 +2150,7 @@ mod tests {
     fn push_equity_from_quotes_includes_cash() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "500.00".into(),
+            cash: dec!(500.00),
             ..Default::default()
         });
         app.positions = vec![make_position_with_price("AAPL", "1", "100.00")];
@@ -2149,7 +2163,7 @@ mod tests {
     fn push_equity_from_quotes_throttles_rapid_calls() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "0.00".into(),
+            cash: dec!(0.00),
             ..Default::default()
         });
         app.positions = vec![make_position_with_price("AAPL", "1", "100.00")];
@@ -2170,7 +2184,7 @@ mod tests {
     fn push_equity_from_quotes_caps_at_120_entries() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "0.00".into(),
+            cash: dec!(0.00),
             ..Default::default()
         });
         app.positions = vec![make_position_with_price("AAPL", "1", "100.00")];
@@ -2245,12 +2259,12 @@ mod tests {
         app.active_tab = Tab::Positions;
         app.positions = vec![crate::types::Position {
             symbol: "MSFT".into(),
-            qty: "5".into(),
-            avg_entry_price: "300".into(),
-            current_price: "310".into(),
-            market_value: "1550".into(),
-            unrealized_pl: "50".into(),
-            unrealized_plpc: "0.032".into(),
+            qty: dec!(5),
+            avg_entry_price: dec!(300),
+            current_price: dec!(310),
+            market_value: dec!(1550),
+            unrealized_pl: dec!(50),
+            unrealized_plpc: dec!(0.032),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }];
@@ -2363,7 +2377,7 @@ mod tests {
     fn push_equity_is_noop_when_range_is_not_one_day() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            equity: "1000.00".into(),
+            equity: dec!(1000.00),
             ..Default::default()
         });
         app.equity_range = EquityRange::OneWeek;
@@ -2378,7 +2392,7 @@ mod tests {
     fn push_equity_from_quotes_is_noop_when_range_is_not_one_day() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            cash: "0.00".into(),
+            cash: dec!(0.00),
             ..Default::default()
         });
         app.positions = vec![make_position_with_price("AAPL", "10", "150.00")];
@@ -2528,7 +2542,7 @@ mod tests {
 
         // Set up cash
         app.account = Some(crate::types::AccountInfo {
-            cash: "1000.00".to_string(),
+            cash: dec!(1000.00),
             ..Default::default()
         });
 
@@ -2809,8 +2823,8 @@ mod tests {
         assert_eq!(app.focused_symbol(), None);
         let mut o = make_order("1", "filled");
         o.symbol = "NVDA".into();
-        o.filled_qty = "1".into();
-        o.filled_avg_price = Some("100".into());
+        o.filled_qty = dec!(1);
+        o.filled_avg_price = Some(dec!(100));
         o.filled_at = Some("2026-03-02T15:00:00Z".into());
         app.history.set_orders(&[o], false);
         assert_eq!(app.focused_symbol(), Some("NVDA".into()));

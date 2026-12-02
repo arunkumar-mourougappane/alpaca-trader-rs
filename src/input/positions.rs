@@ -61,6 +61,7 @@ pub(crate) fn handle_positions_key(app: &mut App, key: crossterm::event::KeyEven
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rust_decimal_macros::dec;
 
     use crate::app::test_helpers::make_test_app;
     use crate::app::{PositionSortCol, SortDir};
@@ -74,12 +75,12 @@ mod tests {
     fn make_position(symbol: &str) -> Position {
         Position {
             symbol: symbol.into(),
-            qty: "10".into(),
-            avg_entry_price: "100.00".into(),
-            current_price: "110.00".into(),
-            market_value: "1100.00".into(),
-            unrealized_pl: "100.00".into(),
-            unrealized_plpc: "0.10".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(100.00),
+            current_price: dec!(110.00),
+            market_value: dec!(1100.00),
+            unrealized_pl: dec!(100.00),
+            unrealized_plpc: dec!(0.10),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }

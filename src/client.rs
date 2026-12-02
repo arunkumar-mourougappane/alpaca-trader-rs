@@ -682,6 +682,7 @@ impl AlpacaClient {
 mod tests {
     use super::*;
     use crate::config::{AlpacaConfig, AlpacaEnv};
+    use rust_decimal_macros::dec;
     use serde_json::json;
     use std::time::Duration;
     use wiremock::matchers::{method, path};
@@ -795,7 +796,7 @@ mod tests {
         let client = AlpacaClient::new(paper_config(server.uri()));
         let acct = client.get_account().await.unwrap();
         assert_eq!(acct.status, "ACTIVE");
-        assert_eq!(acct.equity, "100000");
+        assert_eq!(acct.equity, dec!(100000));
     }
 
     #[tokio::test]
@@ -879,7 +880,7 @@ mod tests {
         let client = AlpacaClient::new(paper_config(server.uri()));
         let req = OrderRequest {
             symbol: "AAPL".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             side: "buy".into(),
             order_type: "market".into(),
@@ -930,8 +931,8 @@ mod tests {
         assert_eq!(order.id, "ord-fill-1");
         assert_eq!(order.symbol, "AAPL");
         assert_eq!(order.status, "filled");
-        assert_eq!(order.filled_qty, "10");
-        assert_eq!(order.filled_avg_price.as_deref(), Some("185.50"));
+        assert_eq!(order.filled_qty, dec!(10));
+        assert_eq!(order.filled_avg_price, Some(dec!(185.50)));
         assert_eq!(order.filled_at.as_deref(), Some("2024-01-02T14:30:00Z"));
     }
 
@@ -2222,7 +2223,7 @@ mod tests {
         let (_s, c) = failing_client(alpaca_error(422, "qty must be > 0")).await;
         let req = crate::types::OrderRequest {
             symbol: "AAPL".into(),
-            qty: Some("0".into()),
+            qty: Some(dec!(0)),
             side: "buy".into(),
             order_type: "market".into(),
             time_in_force: "day".into(),
@@ -2578,7 +2579,7 @@ mod tests {
         .await;
         let req = crate::types::OrderRequest {
             symbol: "AAPL".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             side: "buy".into(),
             order_type: "market".into(),
             time_in_force: "day".into(),
@@ -2598,7 +2599,7 @@ mod tests {
             .await;
         let req = crate::types::OrderRequest {
             symbol: "AAPL".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             side: "buy".into(),
             order_type: "market".into(),
             time_in_force: "day".into(),
@@ -2864,7 +2865,7 @@ mod tests {
         use crate::types::OrderRequest;
         let order = OrderRequest {
             symbol: "AAPL".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             side: "buy".into(),
             order_type: "market".into(),
             time_in_force: "day".into(),
@@ -2984,5 +2985,68 @@ mod tests {
     fn news_url_uses_base_url_for_non_production() {
         let client = AlpacaClient::new(paper_config("http://localhost:9999".into()));
         assert_eq!(client.news_url(), "http://localhost:9999/v1beta1/news");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_amount_is_a_decode_error_naming_the_endpoint() {
+        let (_s, c) = client_serving(
+            "/account",
+            json!({"status": "ACTIVE", "equity": "N/A", "buying_power": "1", "cash": "1",
+                   "long_market_value": "0", "currency": "USD"}),
+        )
+        .await;
+        let err = c.get_account().await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Decode { endpoint, source }
+                if endpoint == "GET /account" && source.to_string().contains("'N/A' is not a valid amount")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn positions_keep_the_exact_amounts_the_server_sent() {
+        let (_s, c) = client_serving(
+            "/positions",
+            json!([{
+                "symbol": "AAPL", "qty": "0.5", "avg_entry_price": "150.10",
+                "current_price": "151.00", "market_value": "75.50",
+                "unrealized_pl": "0.45", "unrealized_plpc": "0.006", "side": "long"
+            }]),
+        )
+        .await;
+        let p = &c.get_positions().await.unwrap()[0];
+        assert_eq!(p.avg_entry_price.to_string(), "150.10");
+        assert_eq!(p.qty * p.avg_entry_price, dec!(75.050));
+    }
+
+    #[tokio::test]
+    async fn a_submitted_order_sends_its_amounts_as_strings() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/orders"))
+            .and(wiremock::matchers::body_json(json!({
+                "symbol": "AAPL", "qty": "2.5", "side": "buy", "type": "limit",
+                "time_in_force": "day", "limit_price": "150.10"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "o1", "symbol": "AAPL", "side": "buy", "order_type": "limit",
+                "status": "accepted", "filled_qty": "0", "time_in_force": "day"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let req = crate::types::OrderRequest {
+            symbol: "AAPL".into(),
+            qty: Some(dec!(2.5)),
+            side: "buy".into(),
+            order_type: "limit".into(),
+            time_in_force: "day".into(),
+            limit_price: Some(dec!(150.10)),
+            ..Default::default()
+        };
+        AlpacaClient::new(paper_config(server.uri()))
+            .submit_order(&req)
+            .await
+            .unwrap();
     }
 }

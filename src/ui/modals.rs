@@ -14,6 +14,7 @@ use crate::app::{
     PrefsSection, PrefsState, TrailType,
 };
 use crate::config::AlpacaEnv;
+use crate::types::Decimal;
 use crate::ui::{charts, popup_area};
 
 pub fn render(frame: &mut Frame, area: Rect, modal: &Modal, app: &mut App) {
@@ -612,7 +613,7 @@ fn render_order_entry(frame: &mut Frame, area: Rect, state: &OrderEntryState, ap
     let bp = app
         .account
         .as_ref()
-        .map(|a| format!("${:.2}", a.buying_power.parse::<f64>().unwrap_or(0.0)))
+        .map(|a| format!("${}", crate::types::format_cents(a.buying_power)))
         .unwrap_or_else(|| "—".into());
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -926,17 +927,17 @@ fn render_position_section(frame: &mut Frame, area: Rect, symbol: &str, app: &Ap
     // Position summary
     let pos = app.positions.iter().find(|p| p.symbol == symbol);
     let summary_lines: Vec<Line> = if let Some(p) = pos {
-        let pl: f64 = p.unrealized_pl.parse().unwrap_or(0.0);
-        let pl_style = if pl >= 0.0 {
+        let pl = p.unrealized_pl;
+        let pl_style = if pl >= crate::types::Decimal::ZERO {
             c.positive_style()
         } else {
             c.negative_style()
         };
-        let plpc: f64 = p.unrealized_plpc.parse().unwrap_or(0.0);
+        let plpc = p.unrealized_plpc;
         vec![
             Line::from(vec![
                 Span::styled("  Qty        ", c.dim_style()),
-                Span::styled(p.qty.clone(), c.bold_style()),
+                Span::styled(p.qty.to_string(), c.bold_style()),
             ]),
             Line::from(vec![
                 Span::styled("  Avg Cost   ", c.dim_style()),
@@ -952,11 +953,19 @@ fn render_position_section(frame: &mut Frame, area: Rect, symbol: &str, app: &Ap
             ]),
             Line::from(vec![
                 Span::styled("  Unreal P/L ", c.dim_style()),
-                Span::styled(format!("${:.2}", pl), pl_style),
+                Span::styled(format!("${}", crate::types::format_cents(pl)), pl_style),
             ]),
             Line::from(vec![
                 Span::styled("  P/L %      ", c.dim_style()),
-                Span::styled(format!("{:+.2}%", plpc * 100.0), pl_style),
+                Span::styled(
+                    format!(
+                        "{:+.2}%",
+                        crate::ui::formatting::round_cents(
+                            plpc * crate::types::Decimal::ONE_HUNDRED
+                        )
+                    ),
+                    pl_style,
+                ),
             ]),
             Line::from(vec![
                 Span::styled("  Side       ", c.dim_style()),
@@ -1004,15 +1013,14 @@ fn render_position_section(frame: &mut Frame, area: Rect, symbol: &str, app: &Ap
         let rows: Vec<Row> = open_orders
             .iter()
             .map(|o| {
-                let qty = o.qty.as_deref().unwrap_or("—");
+                let qty = o.qty.map_or_else(|| "—".to_string(), |q| q.to_string());
                 let price = o
                     .limit_price
-                    .as_deref()
                     .map(|p| format!("${p}"))
                     .unwrap_or_else(|| "mkt".into());
                 Row::new(vec![
                     Cell::from(o.side.clone()),
-                    Cell::from(qty.to_string()),
+                    Cell::from(qty),
                     Cell::from(price),
                     Cell::from(o.status.clone()),
                 ])
@@ -1763,10 +1771,10 @@ fn flag(v: bool) -> &'static str {
 }
 
 fn estimate_total(state: &OrderEntryState) -> String {
-    let qty: f64 = state.qty_input.parse().unwrap_or(0.0);
-    let price: f64 = state.price_input.parse().unwrap_or(0.0);
-    if qty > 0.0 && price > 0.0 {
-        format!("${:.2}", qty * price)
+    let qty: Decimal = state.qty_input.trim().parse().unwrap_or_default();
+    let price: Decimal = state.price_input.trim().parse().unwrap_or_default();
+    if qty > Decimal::ZERO && price > Decimal::ZERO {
+        format!("${}", crate::types::format_cents(qty * price))
     } else {
         "—".into()
     }
@@ -2159,6 +2167,7 @@ fn dropdown_or_value(state: &PrefsState, field_idx: usize, fallback: String) -> 
 #[cfg(test)]
 mod tests {
     use ratatui::{backend::TestBackend, Terminal};
+    use rust_decimal_macros::dec;
 
     use super::*;
     use crate::app::test_helpers::{make_test_app, make_watchlist};
@@ -3341,7 +3350,7 @@ mod tests {
         use crate::types::AccountInfo;
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            buying_power: "50000.00".into(),
+            buying_power: dec!(50000.00),
             ..Default::default()
         });
         let state = OrderEntryState::new("AAPL".into());
@@ -3710,12 +3719,12 @@ mod tests {
     fn make_position(symbol: &str) -> crate::types::Position {
         crate::types::Position {
             symbol: symbol.into(),
-            qty: "10".into(),
-            avg_entry_price: "100.00".into(),
-            current_price: "115.00".into(),
-            market_value: "1150.00".into(),
-            unrealized_pl: "150.00".into(),
-            unrealized_plpc: "0.15".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(100.00),
+            current_price: dec!(115.00),
+            market_value: dec!(1150.00),
+            unrealized_pl: dec!(150.00),
+            unrealized_plpc: dec!(0.15),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }
@@ -3898,14 +3907,14 @@ mod tests {
             id: "ord-1".into(),
             symbol: "AAPL".into(),
             side: "buy".into(),
-            qty: Some("5".into()),
+            qty: Some(dec!(5)),
             notional: None,
             order_type: "limit".into(),
-            limit_price: Some("110.00".into()),
+            limit_price: Some(dec!(110.00)),
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -3929,14 +3938,14 @@ mod tests {
             id: "ord-filled".into(),
             symbol: "AAPL".into(),
             side: "buy".into(),
-            qty: Some("5".into()),
+            qty: Some(dec!(5)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "5".into(),
+            filled_qty: dec!(5),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -3971,12 +3980,12 @@ mod tests {
         let mut app = make_test_app();
         app.positions.push(crate::types::Position {
             symbol: "AAPL".into(),
-            qty: "10".into(),
-            avg_entry_price: "150.00".into(),
-            current_price: "130.00".into(),
-            market_value: "1300.00".into(),
-            unrealized_pl: "-200.00".into(),
-            unrealized_plpc: "-0.133".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(150.00),
+            current_price: dec!(130.00),
+            market_value: dec!(1300.00),
+            unrealized_pl: dec!(-200.00),
+            unrealized_plpc: dec!(-0.133),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -3995,14 +4004,14 @@ mod tests {
             id: "ord-mkt".into(),
             symbol: "AAPL".into(),
             side: "buy".into(),
-            qty: Some("3".into()),
+            qty: Some(dec!(3)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });

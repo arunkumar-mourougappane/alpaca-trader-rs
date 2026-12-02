@@ -203,6 +203,7 @@ async fn process_message(tx: &Sender<Event>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal_macros::dec;
 
     fn trade_update_msg(event: &str, status: &str) -> String {
         format!(
@@ -234,7 +235,7 @@ mod tests {
         assert_eq!(order.symbol, "AAPL");
         assert_eq!(order.status, "filled");
         assert_eq!(order.side, "buy");
-        assert_eq!(order.qty.as_deref(), Some("10"));
+        assert_eq!(order.qty, Some(dec!(10)));
         assert_eq!(event_type, "fill");
     }
 

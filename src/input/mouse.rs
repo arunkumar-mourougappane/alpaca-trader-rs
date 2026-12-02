@@ -274,6 +274,7 @@ fn handle_modal_mouse(app: &mut App, col: u16, row: u16) {
 mod tests {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use ratatui::layout::Rect;
+    use rust_decimal_macros::dec;
 
     use crate::app::test_helpers::make_test_app;
     use crate::app::{Modal, Tab};
@@ -354,23 +355,23 @@ mod tests {
         app.active_tab = Tab::Positions;
         app.positions.push(crate::types::Position {
             symbol: "AAPL".into(),
-            qty: "1".into(),
-            avg_entry_price: "100".into(),
-            current_price: "110".into(),
-            market_value: "110".into(),
-            unrealized_pl: "10".into(),
-            unrealized_plpc: "0.1".into(),
+            qty: dec!(1),
+            avg_entry_price: dec!(100),
+            current_price: dec!(110),
+            market_value: dec!(110),
+            unrealized_pl: dec!(10),
+            unrealized_plpc: dec!(0.1),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
         app.positions.push(crate::types::Position {
             symbol: "TSLA".into(),
-            qty: "2".into(),
-            avg_entry_price: "200".into(),
-            current_price: "210".into(),
-            market_value: "420".into(),
-            unrealized_pl: "20".into(),
-            unrealized_plpc: "0.05".into(),
+            qty: dec!(2),
+            avg_entry_price: dec!(200),
+            current_price: dec!(210),
+            market_value: dec!(420),
+            unrealized_pl: dec!(20),
+            unrealized_plpc: dec!(0.05),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -434,12 +435,12 @@ mod tests {
         app.active_tab = Tab::Positions;
         app.positions.push(crate::types::Position {
             symbol: "TSLA".into(),
-            qty: "5".into(),
-            avg_entry_price: "200".into(),
-            current_price: "220".into(),
-            market_value: "1100".into(),
-            unrealized_pl: "100".into(),
-            unrealized_plpc: "0.1".into(),
+            qty: dec!(5),
+            avg_entry_price: dec!(200),
+            current_price: dec!(220),
+            market_value: dec!(1100),
+            unrealized_pl: dec!(100),
+            unrealized_plpc: dec!(0.1),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -463,23 +464,23 @@ mod tests {
         app.active_tab = Tab::Positions;
         app.positions.push(crate::types::Position {
             symbol: "A".into(),
-            qty: "1".into(),
-            avg_entry_price: "1".into(),
-            current_price: "1".into(),
-            market_value: "1".into(),
-            unrealized_pl: "0".into(),
-            unrealized_plpc: "0".into(),
+            qty: dec!(1),
+            avg_entry_price: dec!(1),
+            current_price: dec!(1),
+            market_value: dec!(1),
+            unrealized_pl: dec!(0),
+            unrealized_plpc: dec!(0),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
         app.positions.push(crate::types::Position {
             symbol: "B".into(),
-            qty: "1".into(),
-            avg_entry_price: "1".into(),
-            current_price: "1".into(),
-            market_value: "1".into(),
-            unrealized_pl: "0".into(),
-            unrealized_plpc: "0".into(),
+            qty: dec!(1),
+            avg_entry_price: dec!(1),
+            current_price: dec!(1),
+            market_value: dec!(1),
+            unrealized_pl: dec!(0),
+            unrealized_plpc: dec!(0),
             side: "long".into(),
             asset_class: "us_equity".into(),
         });
@@ -594,14 +595,14 @@ mod tests {
             id: "o1".into(),
             symbol: "AAPL".into(),
             side: "buy".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -691,8 +692,8 @@ mod tests {
         let mk = |id: &str, symbol: &str| {
             let mut o = crate::app::test_helpers::make_order(id, "filled");
             o.symbol = symbol.into();
-            o.filled_qty = "1".into();
-            o.filled_avg_price = Some("100".into());
+            o.filled_qty = dec!(1);
+            o.filled_avg_price = Some(dec!(100));
             o.filled_at = Some(format!("2026-03-0{id}T15:00:00Z"));
             o
         };

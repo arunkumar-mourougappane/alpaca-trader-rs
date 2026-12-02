@@ -15,11 +15,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use rust_decimal::Decimal;
 
 use crate::types::Order;
-
-/// Quantities below this are treated as zero (fractional-share rounding noise).
-const QTY_EPSILON: f64 = 1e-9;
 
 /// One executed order, with the P&L it realised.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,12 +31,12 @@ pub struct Trade {
     /// `"buy"` or `"sell"`.
     pub side: String,
     /// Shares filled.
-    pub qty: f64,
+    pub qty: Decimal,
     /// Average fill price.
-    pub avg_fill: f64,
+    pub avg_fill: Decimal,
     /// Realised profit or loss of the part of this trade that closed earlier
     /// lots. `None` when the trade only opened or added to a position.
-    pub pnl: Option<f64>,
+    pub pnl: Option<Decimal>,
 }
 
 /// Which way an open lot points.
@@ -52,8 +50,8 @@ enum LotSide {
 #[derive(Debug, Clone, Copy)]
 struct Lot {
     side: LotSide,
-    qty: f64,
-    price: f64,
+    qty: Decimal,
+    price: Decimal,
 }
 
 /// When an order filled: its `filled_at`, falling back to `submitted_at`.
@@ -72,10 +70,10 @@ fn fill_time(order: &Order) -> Option<DateTime<Utc>> {
 /// Cancelled or expired orders that filled in part still count for the part
 /// that filled. Orders that never filled, or that lack a price or time, yield
 /// `None`.
-fn fill_of(order: &Order) -> Option<(DateTime<Utc>, f64, f64)> {
-    let qty: f64 = order.filled_qty.parse().ok()?;
-    let price: f64 = order.filled_avg_price.as_deref()?.parse().ok()?;
-    if qty <= QTY_EPSILON || !price.is_finite() || price <= 0.0 {
+fn fill_of(order: &Order) -> Option<(DateTime<Utc>, Decimal, Decimal)> {
+    let qty = order.filled_qty;
+    let price = order.filled_avg_price?;
+    if qty <= Decimal::ZERO || price <= Decimal::ZERO {
         return None;
     }
     Some((fill_time(order)?, qty, price))
@@ -84,9 +82,10 @@ fn fill_of(order: &Order) -> Option<(DateTime<Utc>, f64, f64)> {
 /// Turn closed `orders` into trades with FIFO-matched realised P&L.
 ///
 /// `tz` decides which calendar date a fill belongs to (the app passes
-/// `Local`). The result is ordered newest first.
+/// `Local`). The result is ordered newest first. Amounts are exact decimals,
+/// so fractional shares match without rounding dust.
 pub fn build_trades<Tz: TimeZone>(orders: &[Order], tz: &Tz) -> Vec<Trade> {
-    let mut fills: Vec<(&Order, DateTime<Utc>, f64, f64)> = orders
+    let mut fills: Vec<(&Order, DateTime<Utc>, Decimal, Decimal)> = orders
         .iter()
         .filter_map(|o| fill_of(o).map(|(t, q, p)| (o, t, q, p)))
         .collect();
@@ -106,9 +105,9 @@ pub fn build_trades<Tz: TimeZone>(orders: &[Order], tz: &Tz) -> Vec<Trade> {
         let book = books.entry(order.symbol.as_str()).or_default();
 
         let mut remaining = qty;
-        let mut matched = 0.0;
-        let mut pnl = 0.0;
-        while remaining > QTY_EPSILON {
+        let mut matched = Decimal::ZERO;
+        let mut pnl = Decimal::ZERO;
+        while remaining > Decimal::ZERO {
             let Some(lot) = book.front_mut().filter(|l| l.side == closes) else {
                 break;
             };
@@ -120,11 +119,11 @@ pub fn build_trades<Tz: TimeZone>(orders: &[Order], tz: &Tz) -> Vec<Trade> {
             matched += take;
             remaining -= take;
             lot.qty -= take;
-            if lot.qty <= QTY_EPSILON {
+            if lot.qty <= Decimal::ZERO {
                 book.pop_front();
             }
         }
-        if remaining > QTY_EPSILON {
+        if remaining > Decimal::ZERO {
             book.push_back(Lot {
                 side: if is_buy {
                     LotSide::Long
@@ -143,7 +142,7 @@ pub fn build_trades<Tz: TimeZone>(orders: &[Order], tz: &Tz) -> Vec<Trade> {
             side: order.side.to_ascii_lowercase(),
             qty,
             avg_fill: price,
-            pnl: (matched > QTY_EPSILON).then_some(pnl),
+            pnl: (matched > Decimal::ZERO).then_some(pnl),
         });
     }
 
@@ -229,28 +228,29 @@ pub fn matches(trade: &Trade, symbol: &str, range: &DateRange) -> bool {
 }
 
 /// Sum of the realised P&L of `trades`.
-pub fn total_pnl<'a>(trades: impl IntoIterator<Item = &'a Trade>) -> f64 {
+pub fn total_pnl<'a>(trades: impl IntoIterator<Item = &'a Trade>) -> Decimal {
     trades.into_iter().filter_map(|t| t.pnl).sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal_macros::dec;
 
     fn order(id: &str, symbol: &str, side: &str, qty: &str, price: &str, at: &str) -> Order {
         Order {
             id: id.into(),
             symbol: symbol.into(),
             side: side.into(),
-            qty: Some(qty.into()),
+            qty: Some(qty.parse().unwrap()),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: Some(at.into()),
             filled_at: Some(at.into()),
-            filled_qty: qty.into(),
-            filled_avg_price: Some(price.into()),
+            filled_qty: qty.parse().unwrap(),
+            filled_avg_price: Some(price.parse().unwrap()),
             time_in_force: "day".into(),
         }
     }
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(t.len(), 2);
         // Newest first: the sell, then the buy.
         assert_eq!(t[0].side, "sell");
-        assert_eq!(t[0].pnl, Some(100.0));
+        assert_eq!(t[0].pnl, Some(dec!(100)));
         assert_eq!(t[1].side, "buy");
         assert_eq!(t[1].pnl, None, "opening a position realises nothing");
     }
@@ -289,7 +289,7 @@ mod tests {
             order("1", "AAPL", "buy", "10", "100", &day(2)),
             order("2", "AAPL", "sell", "10", "95", &day(3)),
         ]);
-        assert_eq!(t[0].pnl, Some(-50.0));
+        assert_eq!(t[0].pnl, Some(dec!(-50)));
     }
 
     #[test]
@@ -300,7 +300,7 @@ mod tests {
             order("3", "AAPL", "sell", "10", "130", &day(4)),
         ]);
         // FIFO closes the $100 lot: 10 * (130 - 100). LIFO would give 100.
-        assert_eq!(t[0].pnl, Some(300.0));
+        assert_eq!(t[0].pnl, Some(dec!(300)));
     }
 
     #[test]
@@ -311,7 +311,7 @@ mod tests {
             order("3", "AAPL", "sell", "8", "130", &day(4)),
         ]);
         // 5 * (130 - 100) + 3 * (130 - 120)
-        assert_eq!(t[0].pnl, Some(180.0));
+        assert_eq!(t[0].pnl, Some(dec!(180)));
     }
 
     #[test]
@@ -321,8 +321,8 @@ mod tests {
             order("2", "AAPL", "sell", "4", "110", &day(3)),
             order("3", "AAPL", "sell", "6", "120", &day(4)),
         ]);
-        assert_eq!(t[1].pnl, Some(40.0));
-        assert_eq!(t[0].pnl, Some(120.0));
+        assert_eq!(t[1].pnl, Some(dec!(40)));
+        assert_eq!(t[0].pnl, Some(dec!(120)));
     }
 
     #[test]
@@ -344,8 +344,8 @@ mod tests {
             order("2", "AAPL", "sell", "8", "110", &day(3)),
         ]);
         // 5 shares close the long (+50); the other 3 open a short.
-        assert_eq!(t[0].pnl, Some(50.0));
-        assert_eq!(t[0].qty, 8.0);
+        assert_eq!(t[0].pnl, Some(dec!(50)));
+        assert_eq!(t[0].qty, dec!(8));
     }
 
     #[test]
@@ -355,7 +355,7 @@ mod tests {
             order("2", "AAPL", "buy", "10", "90", &day(3)),
         ]);
         assert_eq!(t[1].pnl, None, "opening the short realises nothing");
-        assert_eq!(t[0].pnl, Some(100.0));
+        assert_eq!(t[0].pnl, Some(dec!(100)));
     }
 
     #[test]
@@ -364,7 +364,7 @@ mod tests {
             order("1", "AAPL", "sell", "10", "100", &day(2)),
             order("2", "AAPL", "buy", "10", "104", &day(3)),
         ]);
-        assert_eq!(t[0].pnl, Some(-40.0));
+        assert_eq!(t[0].pnl, Some(dec!(-40)));
     }
 
     #[test]
@@ -375,9 +375,9 @@ mod tests {
             order("3", "AAPL", "sell", "6", "95", &day(4)),
         ]);
         // Buy: 4 cover the short (+40), 6 open a long at 90.
-        assert_eq!(t[1].pnl, Some(40.0));
+        assert_eq!(t[1].pnl, Some(dec!(40)));
         // Sell: closes that long, 6 * (95 - 90).
-        assert_eq!(t[0].pnl, Some(30.0));
+        assert_eq!(t[0].pnl, Some(dec!(30)));
     }
 
     #[test]
@@ -388,7 +388,7 @@ mod tests {
             order("3", "AAPL", "sell", "0.3", "110", &day(4)),
             order("4", "AAPL", "sell", "1", "110", &day(5)),
         ]);
-        assert!((t[1].pnl.unwrap() - 3.0).abs() < 1e-9);
+        assert_eq!(t[1].pnl, Some(dec!(3.0)), "exact: no float dust");
         // The book is empty after the 0.3 sell, so the next sell opens a short.
         assert_eq!(t[0].pnl, None);
     }
@@ -399,7 +399,7 @@ mod tests {
         let buy = order("1", "AAPL", "buy", "10", "100", &day(2));
         let t = build(&[sell, buy]);
         assert_eq!(t[0].side, "sell");
-        assert_eq!(t[0].pnl, Some(100.0));
+        assert_eq!(t[0].pnl, Some(dec!(100)));
     }
 
     #[test]
@@ -414,7 +414,7 @@ mod tests {
             order("b", "AAPL", "sell", "1", "110", &at),
         ]);
         assert_eq!(a, b);
-        assert_eq!(a[0].pnl, Some(10.0));
+        assert_eq!(a[0].pnl, Some(dec!(10)));
     }
 
     #[test]
@@ -424,7 +424,7 @@ mod tests {
             order("2", "AAPL", "Sell", "1", "101", &day(3)),
         ]);
         assert_eq!(t[0].side, "sell");
-        assert_eq!(t[0].pnl, Some(1.0));
+        assert_eq!(t[0].pnl, Some(dec!(1)));
     }
 
     // ── which orders count ───────────────────────────────────────────────────
@@ -433,29 +433,31 @@ mod tests {
     fn a_partly_filled_cancelled_order_counts_for_what_filled() {
         let mut o = order("1", "AAPL", "buy", "10", "100", &day(2));
         o.status = "canceled".into();
-        o.filled_qty = "3".into();
+        o.filled_qty = dec!(3);
         let t = build(&[o]);
         assert_eq!(t.len(), 1);
-        assert_eq!(t[0].qty, 3.0);
+        assert_eq!(t[0].qty, dec!(3));
     }
 
     #[test]
     fn orders_that_never_filled_are_skipped() {
         let mut cancelled = order("1", "AAPL", "buy", "10", "100", &day(2));
         cancelled.status = "canceled".into();
-        cancelled.filled_qty = "0".into();
+        cancelled.filled_qty = dec!(0);
         cancelled.filled_avg_price = None;
         assert!(build(&[cancelled]).is_empty());
     }
 
     #[test]
-    fn orders_with_unusable_numbers_or_times_are_skipped() {
-        let mut bad_qty = order("1", "A", "buy", "x", "1", &day(2));
-        bad_qty.filled_qty = "x".into();
-        let mut bad_price = order("2", "A", "buy", "1", "x", &day(2));
-        bad_price.filled_avg_price = Some("x".into());
+    fn orders_with_unusable_prices_or_times_are_skipped() {
+        // An amount that is not a number can no longer get this far: it fails
+        // to decode. What is left to skip is zero, missing and untimed fills.
+        let mut zero_qty = order("1", "A", "buy", "1", "1", &day(2));
+        zero_qty.filled_qty = dec!(0);
         let mut zero_price = order("3", "A", "buy", "1", "0", &day(2));
-        zero_price.filled_avg_price = Some("0".into());
+        zero_price.filled_avg_price = Some(dec!(0));
+        let mut negative_price = order("2", "A", "buy", "1", "1", &day(2));
+        negative_price.filled_avg_price = Some(dec!(-5));
         let mut no_price = order("4", "A", "buy", "1", "1", &day(2));
         no_price.filled_avg_price = None;
         let mut no_time = order("5", "A", "buy", "1", "1", &day(2));
@@ -463,7 +465,15 @@ mod tests {
         no_time.submitted_at = None;
         let mut bad_time = order("6", "A", "buy", "1", "1", "yesterday");
         bad_time.submitted_at = Some("yesterday".into());
-        assert!(build(&[bad_qty, bad_price, zero_price, no_price, no_time, bad_time]).is_empty());
+        assert!(build(&[
+            zero_qty,
+            zero_price,
+            negative_price,
+            no_price,
+            no_time,
+            bad_time
+        ])
+        .is_empty());
     }
 
     #[test]
@@ -619,15 +629,18 @@ mod tests {
             .iter()
             .find(|t| matches(t, "", &r))
             .expect("the AAPL sell is on the 3rd");
-        assert_eq!(sell.pnl, Some(100.0));
+        assert_eq!(sell.pnl, Some(dec!(100)));
     }
 
     #[test]
     fn total_pnl_sums_realised_trades_and_ignores_openers() {
         let all = sample();
         // +100 (AAPL) and -10 (TSLA).
-        assert_eq!(total_pnl(&all), 90.0);
-        assert_eq!(total_pnl(all.iter().filter(|t| t.symbol == "TSLA")), -10.0);
-        assert_eq!(total_pnl(&[]), 0.0);
+        assert_eq!(total_pnl(&all), dec!(90));
+        assert_eq!(
+            total_pnl(all.iter().filter(|t| t.symbol == "TSLA")),
+            dec!(-10)
+        );
+        assert_eq!(total_pnl(&[]), dec!(0));
     }
 }
