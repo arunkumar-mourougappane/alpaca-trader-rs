@@ -1098,6 +1098,10 @@ pub struct PortfolioHistory {
     /// Empty when the API sends `null` or omits it.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub equity: Vec<Option<f64>>,
+    /// Unix timestamps (seconds), one per `equity` value. Empty when the API
+    /// omits them.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub timestamp: Vec<i64>,
 }
 
 /// An in-memory price alert for a single watchlist symbol.

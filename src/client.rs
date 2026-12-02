@@ -430,6 +430,8 @@ impl AlpacaClient {
             .send()
             .await
             .context("GET /account/portfolio/history request failed")?
+            .error_for_status()
+            .context("GET /account/portfolio/history was rejected")?
             .json::<PortfolioHistory>()
             .await
             .context("GET /account/portfolio/history parse failed")
@@ -1876,6 +1878,35 @@ mod tests {
         let client = AlpacaClient::new(paper_config(server.uri()));
         // A partial history would produce wrong FIFO P&L, so it is all or nothing.
         assert!(client.get_closed_orders(2, 5).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn get_portfolio_history_reports_the_http_status_not_a_parse_failure() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/account/portfolio/history"))
+            .respond_with(ResponseTemplate::new(422).set_body_json(json!({"message": "bad"})))
+            .mount(&server)
+            .await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let err = client
+            .get_portfolio_history("1A", "5Min")
+            .await
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("was rejected") && msg.contains("422"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn get_portfolio_history_reads_timestamps_alongside_equity() {
+        let (_s, c) = client_serving(
+            "/account/portfolio/history",
+            json!({"equity": [1.0, null], "timestamp": [100, 200]}),
+        )
+        .await;
+        let h = c.get_portfolio_history("1D", "5Min").await.unwrap();
+        assert_eq!(h.equity, vec![Some(1.0), None]);
+        assert_eq!(h.timestamp, vec![100, 200]);
     }
 
     // ── null collections ──────────────────────────────────────────────────────
