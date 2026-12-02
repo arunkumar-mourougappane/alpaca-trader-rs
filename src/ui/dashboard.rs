@@ -587,6 +587,7 @@ mod tests {
             secret: "s".into(),
             env: AlpacaEnv::Live,
             dry_run: false,
+            data_feed: Default::default(),
         };
         let output = render_header_to_string(&app);
         assert!(

@@ -60,6 +60,7 @@ fn rest_requests_use_the_http_proxy_environment_variable_when_none_is_saved() {
                 secret: "s".into(),
                 env: AlpacaEnv::Paper,
                 dry_run: false,
+                data_feed: Default::default(),
             };
             let client = AlpacaClient::with_proxy(config, &ProxySection::default()).unwrap();
             assert_eq!(client.get_account().await.unwrap().status, "ACTIVE");

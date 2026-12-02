@@ -107,6 +107,7 @@ pub(crate) mod test_helpers {
                 secret: "s".into(),
                 env: AlpacaEnv::Paper,
                 dry_run: false,
+                data_feed: Default::default(),
             },
             crate::prefs::AppPrefs::default(),
             Arc::new(tokio::sync::Notify::new()),
@@ -530,7 +531,7 @@ impl PrefsSection {
         match self {
             Self::App => 2,
             Self::Ui => 7,
-            Self::Stream => 2,
+            Self::Stream => 3,
             Self::Notifications => 3,
             Self::Safety => 1,
             Self::Proxy => 3,
@@ -1522,7 +1523,7 @@ mod tests {
     fn prefs_section_field_count_all_variants() {
         assert_eq!(PrefsSection::App.field_count(), 2);
         assert_eq!(PrefsSection::Ui.field_count(), 7);
-        assert_eq!(PrefsSection::Stream.field_count(), 2);
+        assert_eq!(PrefsSection::Stream.field_count(), 3);
         assert_eq!(PrefsSection::Notifications.field_count(), 3);
         assert_eq!(PrefsSection::Safety.field_count(), 1);
         assert_eq!(PrefsSection::Proxy.field_count(), 3);

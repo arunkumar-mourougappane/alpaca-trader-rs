@@ -1,5 +1,6 @@
 //! Runtime configuration loaded from environment variables.
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 mod tests {
@@ -21,6 +22,75 @@ mod tests {
         ]
     }
 
+    // ── DataFeed ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn the_default_feed_is_the_free_iex_feed() {
+        assert_eq!(DataFeed::default(), DataFeed::Iex);
+        assert_eq!(
+            DataFeed::ALL,
+            [DataFeed::Iex, DataFeed::Sip, DataFeed::Crypto]
+        );
+    }
+
+    #[test]
+    fn each_feed_has_its_own_stream_endpoint() {
+        assert_eq!(
+            DataFeed::Iex.stream_url(),
+            "wss://stream.data.alpaca.markets/v2/iex"
+        );
+        assert_eq!(
+            DataFeed::Sip.stream_url(),
+            "wss://stream.data.alpaca.markets/v2/sip"
+        );
+        assert_eq!(
+            DataFeed::Crypto.stream_url(),
+            "wss://stream.data.alpaca.markets/v1beta3/crypto/us"
+        );
+    }
+
+    #[test]
+    fn stock_feeds_set_the_rest_feed_parameter_and_crypto_omits_it() {
+        assert_eq!(DataFeed::Iex.rest_feed(), Some("iex"));
+        assert_eq!(DataFeed::Sip.rest_feed(), Some("sip"));
+        assert_eq!(DataFeed::Crypto.rest_feed(), None);
+    }
+
+    #[test]
+    fn feed_names_match_their_toml_spelling() {
+        for feed in DataFeed::ALL {
+            let toml = format!("feed = \"{}\"", feed.as_str());
+            #[derive(Deserialize)]
+            struct W {
+                feed: DataFeed,
+            }
+            assert_eq!(toml::from_str::<W>(&toml).unwrap().feed, feed);
+        }
+    }
+
+    #[test]
+    fn an_unknown_feed_name_is_rejected() {
+        #[derive(Deserialize)]
+        struct W {
+            #[allow(dead_code)]
+            feed: DataFeed,
+        }
+        assert!(toml::from_str::<W>("feed = \"otc\"").is_err());
+    }
+
+    #[test]
+    fn config_built_from_credentials_defaults_to_iex_and_can_switch() {
+        let cfg = AlpacaConfig::from_credentials(ResolvedCredentials {
+            key: "k".into(),
+            secret: "s".into(),
+            endpoint: "https://paper-api.alpaca.markets/v2".into(),
+            env: AlpacaEnv::Paper,
+        })
+        .unwrap();
+        assert_eq!(cfg.data_feed, DataFeed::Iex);
+        assert_eq!(cfg.with_data_feed(DataFeed::Sip).data_feed, DataFeed::Sip);
+    }
+
     #[test]
     fn env_label_paper() {
         let cfg = AlpacaConfig {
@@ -29,6 +99,7 @@ mod tests {
             secret: String::new(),
             env: AlpacaEnv::Paper,
             dry_run: false,
+            data_feed: Default::default(),
         };
         assert_eq!(cfg.env_label(), "PAPER");
     }
@@ -47,6 +118,7 @@ mod tests {
             secret: String::new(),
             env: AlpacaEnv::Live,
             dry_run: false,
+            data_feed: Default::default(),
         };
         assert_eq!(cfg.env_label(), "LIVE");
     }
@@ -240,6 +312,59 @@ impl AlpacaEnv {
     }
 }
 
+/// Which Alpaca market-data feed to use.
+///
+/// The feed picks the WebSocket endpoint and the `feed` query parameter of the
+/// stock data REST calls. `Sip` is the consolidated tape and needs a market
+/// data subscription; `Iex` is the free feed.
+///
+/// `Crypto` switches the stream to Alpaca's crypto endpoint. The REST calls
+/// that take a `feed` parameter are stock endpoints, so they leave it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataFeed {
+    /// IEX only: free, but a fraction of market volume.
+    #[default]
+    Iex,
+    /// The consolidated SIP feed (paid subscription).
+    Sip,
+    /// Crypto pairs such as `BTC/USD`.
+    Crypto,
+}
+
+impl DataFeed {
+    /// Every feed, in the order a picker should list them.
+    pub const ALL: [DataFeed; 3] = [Self::Iex, Self::Sip, Self::Crypto];
+
+    /// The lowercase name used in `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Iex => "iex",
+            Self::Sip => "sip",
+            Self::Crypto => "crypto",
+        }
+    }
+
+    /// The market-data WebSocket endpoint for this feed.
+    pub fn stream_url(self) -> &'static str {
+        match self {
+            Self::Iex => "wss://stream.data.alpaca.markets/v2/iex",
+            Self::Sip => "wss://stream.data.alpaca.markets/v2/sip",
+            Self::Crypto => "wss://stream.data.alpaca.markets/v1beta3/crypto/us",
+        }
+    }
+
+    /// The value of the `feed` query parameter on stock data REST calls, or
+    /// `None` when the parameter does not apply.
+    pub fn rest_feed(self) -> Option<&'static str> {
+        match self {
+            Self::Iex => Some("iex"),
+            Self::Sip => Some("sip"),
+            Self::Crypto => None,
+        }
+    }
+}
+
 /// Runtime configuration loaded from environment variables.
 ///
 /// Construct via [`AlpacaConfig::from_env`]; the individual fields are
@@ -261,6 +386,8 @@ pub struct AlpacaConfig {
     /// the Alpaca API. All read-only calls (account, positions, watchlist …)
     /// still use live or paper data from the selected environment.
     pub dry_run: bool,
+    /// The market-data feed for the stream and for stock data REST calls.
+    pub data_feed: DataFeed,
 }
 
 impl AlpacaConfig {
@@ -293,6 +420,7 @@ impl AlpacaConfig {
                     secret,
                     env: AlpacaEnv::Live,
                     dry_run: false,
+                    data_feed: Default::default(),
                 })
             }
             AlpacaEnv::Paper => {
@@ -309,6 +437,7 @@ impl AlpacaConfig {
                     secret,
                     env: AlpacaEnv::Paper,
                     dry_run: false,
+                    data_feed: DataFeed::default(),
                 })
             }
         }
@@ -339,6 +468,7 @@ impl AlpacaConfig {
             secret: creds.secret,
             env: creds.env,
             dry_run: false,
+            data_feed: DataFeed::default(),
         })
     }
 
@@ -355,11 +485,31 @@ impl AlpacaConfig {
     ///     secret: "s".into(),
     ///     env: AlpacaEnv::Paper,
     ///     dry_run: false,
+    ///     data_feed: Default::default(),
     /// }.with_dry_run(true);
     /// assert!(config.dry_run);
     /// ```
     pub fn with_dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = dry_run;
+        self
+    }
+
+    /// Set the market-data feed, consuming and returning `self`.
+    ///
+    /// ```
+    /// # use alpaca_trader_rs::config::{AlpacaConfig, AlpacaEnv, DataFeed};
+    /// let config = AlpacaConfig {
+    ///     base_url: "http://localhost".into(),
+    ///     key: "k".into(),
+    ///     secret: "s".into(),
+    ///     env: AlpacaEnv::Paper,
+    ///     dry_run: false,
+    ///     data_feed: DataFeed::Iex,
+    /// }.with_data_feed(DataFeed::Sip);
+    /// assert_eq!(config.data_feed, DataFeed::Sip);
+    /// ```
+    pub fn with_data_feed(mut self, data_feed: DataFeed) -> Self {
+        self.data_feed = data_feed;
         self
     }
 

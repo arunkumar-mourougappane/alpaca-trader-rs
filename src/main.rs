@@ -185,7 +185,8 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("Configuration error: {e}");
             e
         })?
-        .with_dry_run(args.dry_run);
+        .with_dry_run(args.dry_run)
+        .with_data_feed(prefs.stream.data_feed);
 
     tracing::info!(env = config.env_label(), "alpaca-trader starting");
 
@@ -449,7 +450,9 @@ fn build_account(
     prefs: &AppPrefs,
 ) -> anyhow::Result<(AlpacaConfig, Arc<AlpacaClient>)> {
     let creds = credentials::resolve_noninteractive(target)?;
-    let config = AlpacaConfig::from_credentials(creds)?.with_dry_run(dry_run);
+    let config = AlpacaConfig::from_credentials(creds)?
+        .with_dry_run(dry_run)
+        .with_data_feed(prefs.stream.data_feed);
     let client = Arc::new(AlpacaClient::with_proxy(config.clone(), &prefs.proxy)?);
     Ok((config, client))
 }
