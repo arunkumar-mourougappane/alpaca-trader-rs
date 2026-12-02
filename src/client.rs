@@ -1111,6 +1111,90 @@ mod tests {
         assert_eq!(bars[0].c, 195.5);
     }
 
+    #[tokio::test]
+    async fn get_intraday_bars_treats_null_bars_as_empty() {
+        let server = MockServer::start().await;
+        // Exactly what the data API answers before the first IEX print of the day.
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": null,
+                "next_page_token": null,
+                "symbol": "AAPL"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let bars = client.get_intraday_bars("AAPL").await.unwrap();
+        assert!(bars.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_intraday_bars_still_fails_on_a_malformed_body() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let err = client.get_intraday_bars("AAPL").await.unwrap_err();
+        assert!(err.to_string().contains("parse failed"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn get_historical_bars_treats_null_bars_as_an_empty_range() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": null,
+                "next_page_token": null,
+                "symbol": "AAPL"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let bars = client
+            .get_historical_bars("AAPL", "1Day", "2030-01-02", "2030-01-03")
+            .await
+            .unwrap();
+        assert!(bars.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_historical_bars_keeps_paging_past_a_null_page() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param_is_missing("page_token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": null,
+                "next_page_token": "t2"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/stocks/AAPL/bars"))
+            .and(wiremock::matchers::query_param("page_token", "t2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "bars": [historical_bar_json("2024-01-02T09:30:00Z", 185.0)],
+                "next_page_token": null
+            })))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let bars = client
+            .get_historical_bars("AAPL", "1Day", "2024-01-02", "2024-01-03")
+            .await
+            .unwrap();
+        assert_eq!(bars.len(), 1);
+    }
+
     fn historical_bar_json(timestamp: &str, close: f64) -> serde_json::Value {
         json!({
             "t": timestamp,
