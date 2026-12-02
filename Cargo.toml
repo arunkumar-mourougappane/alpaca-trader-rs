@@ -25,10 +25,27 @@ exclude = [
 [[bin]]
 name = "alpaca-trader"
 path = "src/main.rs"
+# The terminal app needs the terminal crates; the library does not.
+required-features = ["tui"]
 
 [lib]
 name = "alpaca_trader_rs"
 path = "src/lib.rs"
+
+[features]
+default = ["tui"]
+# The interactive terminal app and the helpers only it uses (clipboard, shell
+# completions, key and mouse events, keychain). Build the library alone with
+# `--no-default-features`.
+tui = [
+    "dep:ratatui",
+    "dep:crossterm",
+    "dep:clap",
+    "dep:clap_complete",
+    "dep:rpassword",
+    "dep:arboard",
+    "dep:keyring",
+]
 
 [dependencies]
 # Library
@@ -50,13 +67,13 @@ chrono            = { version = "0.4",  features = ["serde"] }
 futures           = "0.3"
 tokio-util        = { version = "0.7",  features = ["rt"] }
 
-# App
-ratatui    = "0.30"
-crossterm  = { version = "0.29", features = ["event-stream"] }
-clap       = { version = "4", features = ["derive"] }
-clap_complete = "4"
-rpassword  = "7"
-arboard    = "3"
+# App (terminal UI): only built with the default `tui` feature
+ratatui    = { version = "0.30", optional = true }
+crossterm  = { version = "0.29", features = ["event-stream"], optional = true }
+clap       = { version = "4", features = ["derive"], optional = true }
+clap_complete = { version = "4", optional = true }
+rpassword  = { version = "7", optional = true }
+arboard    = { version = "3", optional = true }
 
 # Logging
 tracing            = "0.1"
@@ -66,14 +83,14 @@ dirs               = "7"
 
 # Platform-conditional keychain storage (no C-library dependency on any platform)
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
+keyring = { version = "3", features = ["apple-native"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3", features = ["windows-native"] }
+keyring = { version = "3", features = ["windows-native"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # linux-native uses kernel keyutils — cross-compiles cleanly; no libdbus required
-keyring = { version = "3", features = ["linux-native"] }
+keyring = { version = "3", features = ["linux-native"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 syslog = "7"

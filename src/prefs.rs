@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(feature = "tui")]
 use ratatui::symbols;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +26,8 @@ use crate::config::DataFeed;
 /// Chart dataset marker style.
 ///
 /// Controls the glyph used to draw line and scatter chart datasets.
-/// Corresponds 1:1 to [`ratatui::symbols::Marker`].
+/// Corresponds 1:1 to `ratatui::symbols::Marker`; with the `tui` feature,
+/// `ChartMarker::to_ratatui` converts to it.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChartMarker {
@@ -43,7 +45,9 @@ pub enum ChartMarker {
 }
 
 impl ChartMarker {
-    /// Converts to the corresponding [`ratatui::symbols::Marker`] variant.
+    /// Converts to the corresponding `ratatui::symbols::Marker` variant.
+    /// Only with the `tui` feature.
+    #[cfg(feature = "tui")]
     pub fn to_ratatui(self) -> symbols::Marker {
         match self {
             Self::Braille => symbols::Marker::Braille,
@@ -730,6 +734,7 @@ fill_notifications_enabled = false
         }
     }
 
+    #[cfg(feature = "tui")]
     #[test]
     fn chart_marker_to_ratatui_maps_all_variants() {
         use ratatui::symbols;

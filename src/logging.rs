@@ -23,7 +23,8 @@ const DEFAULT_FILTER: &str = "info,alpaca_trader_rs=debug,tokio=warn,crossterm=w
 // ── Settings ──────────────────────────────────────────────────────────────────
 
 /// Log verbosity selectable with `--log-level` or `log_level` in the config.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "tui", derive(clap::ValueEnum))]
 pub enum LogLevel {
     /// Errors only.
     Error,
@@ -74,7 +75,8 @@ impl LogLevel {
 }
 
 /// Line format of the log file.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "tui", derive(clap::ValueEnum))]
 pub enum LogFormat {
     /// Human-readable text with timestamps (default).
     #[default]

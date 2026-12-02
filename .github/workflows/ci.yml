@@ -50,6 +50,22 @@ jobs:
         run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
       - run: cargo test --all-features
 
+  # The library must build and pass its tests without the terminal crates.
+  library-only:
+    name: Library only (no default features)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --no-default-features --all-targets -- -D warnings
+      - run: cargo test --no-default-features
+      - run: cargo doc --no-deps --no-default-features
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
   msrv:
     name: MSRV (1.88)
     runs-on: ubuntu-latest
