@@ -7,6 +7,25 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
+## [Unreleased]
+
+Library hardening ahead of 1.0 (#239). These are **breaking for crates that depend on `alpaca-trader-rs`**; the terminal app behaves the same apart from the retries and the new feed setting.
+
+### Added
+
+- **Typed errors** — `error::Error` (`Auth`, `RateLimited { retry_after }`, `Api { status, message }`, `Network`, `Decode { endpoint, source }`, `Config`), with `status()` and `is_transient()`. It is `#[non_exhaustive]`.
+- **Retry with backoff and jitter** — requests answered with 429 or 5xx are retried, three attempts by default, honouring `Retry-After` (capped at `max_delay`). A `POST` is retried on 429 only, so an order cannot be submitted twice by a retried 5xx. Configure with `AlpacaClient::with_retry_policy(retry::RetryPolicy)`; `RetryPolicy::none()` makes a single attempt. The WebSocket reconnect sleep is jittered too.
+- **Market-data feed** — `config::DataFeed` (`Iex`, `Sip`, `Crypto`), set with `AlpacaConfig::with_data_feed`, `[stream] data_feed` in `config.toml` or the Preferences editor. The market stream and the `feed` parameter of the snapshot and bars calls follow it.
+- **`tui` Cargo feature** (on by default) — `ratatui`, `crossterm`, `clap`, `clap_complete`, `rpassword`, `arboard` and `keyring` are only built with it. `cargo build --no-default-features` builds the library alone; CI checks it.
+
+### Changed (library API)
+
+- Every `AlpacaClient` method returns `error::Result<T>` (`Result<T, error::Error>`) instead of `anyhow::Result<T>`. `AlpacaClient::with_proxy` returns it too. `Error` implements `std::error::Error`, so `?` still converts it into `anyhow::Error`.
+- Every endpoint checks the HTTP status before decoding. A 401, 404, 422 or 5xx used to surface as a parse failure on most endpoints.
+- `AlpacaClient::cancel_order` now returns an error when Alpaca refuses the cancel (for example 422 "order is not cancelable"). It used to return `Ok(())` for any status.
+- `config::AlpacaConfig` has a new public field `data_feed`, so code that builds it with a struct literal must set it (`data_feed: DataFeed::Iex`, or `Default::default()`).
+- With `default-features = false`, `events::Event::Input` and `Event::Mouse`, `prefs::ChartMarker::to_ratatui` and the `clipboard` and `completions` modules are not available.
+
 ## [0.9.0] — 2026-11-29
 
 Feature release. You can now switch between the paper and live accounts without restarting, read news in the detail modal, bulk-import and export watchlist symbols, choose the log file/level/format, generate shell completions, and run behind an HTTP or SOCKS5 proxy. It also fixes the account panel not populating against the LIVE API and ships a security refresh of the dependency tree.
