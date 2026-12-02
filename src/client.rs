@@ -158,6 +158,75 @@ impl AlpacaClient {
             .context("GET /orders parse failed")
     }
 
+    /// Fetch closed orders, newest first, following pagination until Alpaca
+    /// has no more or `max_pages` pages have been read.
+    ///
+    /// `/orders` has no page token. Each page is requested with
+    /// `direction=desc` and `until` set to the submit time of the oldest order
+    /// of the page before; `until` is exclusive, so pages do not overlap, but
+    /// orders are de-duplicated by id regardless. Reading stops early on a
+    /// short page.
+    ///
+    /// Returns the orders and whether the walk stopped at `max_pages` with more
+    /// left to read.
+    pub async fn get_closed_orders(
+        &self,
+        page_size: u32,
+        max_pages: u32,
+    ) -> Result<(Vec<Order>, bool)> {
+        let limit = page_size.to_string();
+        let mut orders: Vec<Order> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut until: Option<String> = None;
+
+        for _ in 0..max_pages {
+            let mut query = vec![
+                ("status", "closed"),
+                ("direction", "desc"),
+                ("limit", limit.as_str()),
+            ];
+            if let Some(u) = until.as_deref() {
+                query.push(("until", u));
+            }
+            let page = self
+                .http
+                .get(self.url("/orders"))
+                .query(&query)
+                .headers(self.auth_headers()?)
+                .send()
+                .await
+                .context("GET /orders (closed) request failed")?
+                .error_for_status()
+                .context("GET /orders (closed) was rejected")?
+                .json::<Vec<Order>>()
+                .await
+                .context("GET /orders (closed) parse failed")?;
+
+            let full = page.len() >= page_size as usize;
+            let oldest = page
+                .iter()
+                .filter_map(|o| o.submitted_at.clone())
+                .next_back();
+            let before = orders.len();
+            for order in page {
+                if seen.insert(order.id.clone()) {
+                    orders.push(order);
+                }
+            }
+            if !full {
+                return Ok((orders, false));
+            }
+            // A full page that moved the cursor nowhere would loop forever.
+            match oldest {
+                Some(o) if orders.len() > before && until.as_deref() != Some(o.as_str()) => {
+                    until = Some(o)
+                }
+                _ => return Ok((orders, false)),
+            }
+        }
+        Ok((orders, true))
+    }
+
     /// Submit a new order (`POST /orders`).
     ///
     /// Returns the created [`Order`] with its assigned `id` and initial status.
@@ -1371,6 +1440,229 @@ mod tests {
         assert_eq!(requested_port.await.unwrap(), 4242);
     }
 
+    // ── get_closed_orders (pagination) ────────────────────────────────────────
+
+    fn closed_order(id: &str, submitted_at: &str) -> serde_json::Value {
+        json!({
+            "id": id, "symbol": "AAPL", "side": "buy", "order_type": "market",
+            "status": "filled", "submitted_at": submitted_at,
+            "filled_qty": "1", "filled_avg_price": "100", "time_in_force": "day"
+        })
+    }
+
+    /// Mount one page: matched when `until` equals `until`, or is absent for `None`.
+    async fn mount_closed_page(
+        server: &MockServer,
+        until: Option<&str>,
+        body: Vec<serde_json::Value>,
+    ) {
+        let mock = Mock::given(method("GET"))
+            .and(path("/orders"))
+            .and(wiremock::matchers::query_param("status", "closed"))
+            .and(wiremock::matchers::query_param("direction", "desc"))
+            .and(wiremock::matchers::query_param("limit", "2"));
+        let mock = match until {
+            Some(u) => mock.and(wiremock::matchers::query_param("until", u)),
+            None => mock.and(wiremock::matchers::query_param_is_missing("until")),
+        };
+        mock.respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_follows_until_across_pages_past_a_single_page() {
+        let server = MockServer::start().await;
+        mount_closed_page(
+            &server,
+            None,
+            vec![
+                closed_order("o5", "2026-03-05T10:00:00Z"),
+                closed_order("o4", "2026-03-04T10:00:00Z"),
+            ],
+        )
+        .await;
+        mount_closed_page(
+            &server,
+            Some("2026-03-04T10:00:00Z"),
+            vec![
+                closed_order("o3", "2026-03-03T10:00:00Z"),
+                closed_order("o2", "2026-03-02T10:00:00Z"),
+            ],
+        )
+        .await;
+        // A short last page ends the walk.
+        mount_closed_page(
+            &server,
+            Some("2026-03-02T10:00:00Z"),
+            vec![closed_order("o1", "2026-03-01T10:00:00Z")],
+        )
+        .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let (orders, truncated) = client.get_closed_orders(2, 10).await.unwrap();
+        let ids: Vec<_> = orders.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["o5", "o4", "o3", "o2", "o1"]);
+        assert!(!truncated);
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_stops_at_the_page_cap_and_says_so() {
+        let server = MockServer::start().await;
+        mount_closed_page(
+            &server,
+            None,
+            vec![
+                closed_order("o4", "2026-03-04T10:00:00Z"),
+                closed_order("o3", "2026-03-03T10:00:00Z"),
+            ],
+        )
+        .await;
+        mount_closed_page(
+            &server,
+            Some("2026-03-03T10:00:00Z"),
+            vec![
+                closed_order("o2", "2026-03-02T10:00:00Z"),
+                closed_order("o1", "2026-03-01T10:00:00Z"),
+            ],
+        )
+        .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let (orders, truncated) = client.get_closed_orders(2, 2).await.unwrap();
+        assert_eq!(orders.len(), 4);
+        assert!(truncated, "two full pages read, more may remain");
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_with_no_orders_is_empty_and_not_truncated() {
+        let server = MockServer::start().await;
+        mount_closed_page(&server, None, vec![]).await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let (orders, truncated) = client.get_closed_orders(2, 10).await.unwrap();
+        assert!(orders.is_empty());
+        assert!(!truncated);
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_drops_orders_repeated_across_pages() {
+        let server = MockServer::start().await;
+        mount_closed_page(
+            &server,
+            None,
+            vec![
+                closed_order("o3", "2026-03-03T10:00:00Z"),
+                closed_order("o2", "2026-03-02T10:00:00Z"),
+            ],
+        )
+        .await;
+        // The boundary order comes back again, alongside one new order.
+        mount_closed_page(
+            &server,
+            Some("2026-03-02T10:00:00Z"),
+            vec![
+                closed_order("o2", "2026-03-02T10:00:00Z"),
+                closed_order("o1", "2026-03-01T10:00:00Z"),
+            ],
+        )
+        .await;
+        mount_closed_page(&server, Some("2026-03-01T10:00:00Z"), vec![]).await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let (orders, _) = client.get_closed_orders(2, 10).await.unwrap();
+        let ids: Vec<_> = orders.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["o3", "o2", "o1"]);
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_gives_up_when_a_full_page_makes_no_progress() {
+        let server = MockServer::start().await;
+        // Every page is the same two orders: the cursor would never move.
+        let page = vec![
+            closed_order("o2", "2026-03-02T10:00:00Z"),
+            closed_order("o1", "2026-03-01T10:00:00Z"),
+        ];
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let (orders, truncated) = client.get_closed_orders(2, 50).await.unwrap();
+        assert_eq!(orders.len(), 2);
+        assert!(!truncated);
+        assert!(
+            server.received_requests().await.unwrap().len() <= 3,
+            "must not keep requesting the same page"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_without_submit_times_cannot_page_on() {
+        let server = MockServer::start().await;
+        let no_time = |id: &str| {
+            json!({
+                "id": id, "symbol": "AAPL", "side": "buy", "order_type": "market",
+                "status": "filled", "filled_qty": "1", "time_in_force": "day"
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(vec![no_time("a"), no_time("b")]),
+            )
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let (orders, truncated) = client.get_closed_orders(2, 50).await.unwrap();
+        assert_eq!(orders.len(), 2);
+        assert!(!truncated);
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_reports_http_errors_not_a_parse_failure() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .respond_with(ResponseTemplate::new(429).set_body_json(json!({"message": "slow down"})))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let err = client.get_closed_orders(2, 5).await.unwrap_err();
+        assert!(format!("{err:#}").contains("429"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn get_closed_orders_keeps_nothing_when_a_later_page_fails() {
+        let server = MockServer::start().await;
+        mount_closed_page(
+            &server,
+            None,
+            vec![
+                closed_order("o2", "2026-03-02T10:00:00Z"),
+                closed_order("o1", "2026-03-01T10:00:00Z"),
+            ],
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .and(wiremock::matchers::query_param(
+                "until",
+                "2026-03-01T10:00:00Z",
+            ))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        // A partial history would produce wrong FIFO P&L, so it is all or nothing.
+        assert!(client.get_closed_orders(2, 5).await.is_err());
+    }
+
     // ── Error paths shared by every endpoint ──────────────────────────────────
 
     /// Call every public endpoint once, discarding the success values.
@@ -1388,6 +1680,10 @@ mod tests {
             ("get_account", client.get_account().await.map(drop)),
             ("get_positions", client.get_positions().await.map(drop)),
             ("get_orders", client.get_orders("all").await.map(drop)),
+            (
+                "get_closed_orders",
+                client.get_closed_orders(2, 2).await.map(drop),
+            ),
             ("submit_order", client.submit_order(&order).await.map(drop)),
             ("cancel_order", client.cancel_order("o1").await),
             ("get_order", client.get_order("o1").await.map(drop)),

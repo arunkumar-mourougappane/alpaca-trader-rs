@@ -16,4 +16,5 @@ pub mod logging;
 pub mod prefs;
 pub mod proxy;
 pub mod stream;
+pub mod trades;
 pub mod types;
