@@ -437,6 +437,10 @@ pub struct OrderEntryState {
     pub take_profit_price: String,
     pub stop_loss_price: String,
     pub stop_loss_limit_price: String,
+    /// Pre-flight warnings awaiting confirmation. While non-empty the order
+    /// form shows them over the form; `Enter` submits anyway and any other key
+    /// returns to the form.
+    pub warnings: Vec<String>,
 }
 
 impl OrderEntryState {
@@ -457,6 +461,7 @@ impl OrderEntryState {
             take_profit_price: String::new(),
             stop_loss_price: String::new(),
             stop_loss_limit_price: String::new(),
+            warnings: Vec::new(),
         }
     }
 

@@ -448,6 +448,19 @@ All values are baked in at `cargo build` time — no runtime file I/O needed.
 | `Enter` | Advance to next field; submit when Submit button is focused |
 | `Esc` | Close modal without submitting |
 
+#### Pre-flight checks
+
+On Submit, hard failures are reported in the status bar and block the order: an empty or malformed symbol (letters and digits, a class share such as `BRK.B`, or a crypto pair such as `BTC/USD`), a zero or unreadable quantity or price, and a limit order whose total exceeds buying power.
+
+Then the advisory checks run:
+
+- **Warnings** stop the order behind a "Check before submitting" box. `Enter` submits anyway; `Esc` or any other key returns to the form.
+  - Pattern day trader: the order would probably close a position traded the other way today, and either the account has 3 or more day trades in the last 5 business days, or it is flagged PDT with equity under $25,000. Accounts with $25,000 or more are not warned. Missing PDT fields in the API response mean no warning.
+  - Market buy or short: the estimated total (quantity × last price) exceeds buying power.
+- **Notices** never block; they are appended to the "Submitting order…" status. They say a check was skipped: the market clock has not loaded, buying power is missing or unreadable, or there is no recent price to estimate a market order.
+
+The same-day check reads today's fills from the orders list and uses US Eastern time for the trading day. Fills carry no lot data, so it can flag a closing fill as a possible day trade.
+
 ### Symbol Detail Modal (Watchlist) & Position Detail Modal (Positions)
 
 Since the layout unification (#171), both modals accept the same key set:
