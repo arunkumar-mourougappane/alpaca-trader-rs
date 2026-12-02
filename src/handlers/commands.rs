@@ -306,6 +306,30 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
             }
         }
 
+        Command::FetchEquityChart { period, timeframe } => {
+            info!(period = %period, timeframe = %timeframe, "fetching equity chart");
+            match client.get_portfolio_history(&period, &timeframe).await {
+                Ok(h) => {
+                    let _ = tx
+                        .send(Event::EquityChartLoaded {
+                            period,
+                            equity: h.equity,
+                            timestamps: h.timestamp,
+                        })
+                        .await;
+                }
+                Err(e) => {
+                    warn!(error = %e, "equity chart fetch failed");
+                    let _ = tx
+                        .send(Event::EquityChartFailed {
+                            period,
+                            message: format!("{e:#}"),
+                        })
+                        .await;
+                }
+            }
+        }
+
         Command::FetchPortfolioHistory { period, timeframe } => {
             info!(period = %period, timeframe = %timeframe, "fetching portfolio history");
             match client.get_portfolio_history(&period, &timeframe).await {
@@ -969,6 +993,80 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::NewsReceived { .. })),
             "a failure must not be reported as an empty (cacheable) result"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_equity_chart_keeps_none_points_and_timestamps() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/account/portfolio/history"))
+            .and(wiremock::matchers::query_param("period", "3M"))
+            .and(wiremock::matchers::query_param("timeframe", "1D"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "equity": [100.0, null, 102.5],
+                "timestamp": [1_700_000_000, 1_700_086_400, 1_700_172_800]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+        execute_one(
+            Command::FetchEquityChart {
+                period: "3M".into(),
+                timeframe: "1D".into(),
+            },
+            &tx,
+            &client,
+            &notify,
+        )
+        .await;
+
+        let events = collect_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::EquityChartLoaded { period, equity, timestamps }
+                    if period == "3M"
+                        && *equity == vec![Some(100.0), None, Some(102.5)]
+                        && timestamps.len() == 3
+            )),
+            "got {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_equity_chart_failure_names_the_period() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/account/portfolio/history"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(16);
+        let notify = Arc::new(Notify::new());
+        execute_one(
+            Command::FetchEquityChart {
+                period: "1A".into(),
+                timeframe: "1D".into(),
+            },
+            &tx,
+            &client,
+            &notify,
+        )
+        .await;
+
+        let events = collect_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::EquityChartFailed { period, message } if period == "1A" && message.contains("500")
+            )),
+            "got {events:?}"
         );
     }
 

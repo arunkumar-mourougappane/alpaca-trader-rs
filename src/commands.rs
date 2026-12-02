@@ -73,6 +73,14 @@ pub enum Command {
     FetchNews(String),
     /// Fetch every closed order, page by page, for the trade history panel.
     FetchTradeHistory,
+    /// Fetch the full equity series for the equity chart view, keeping `None`
+    /// points and timestamps (unlike [`Command::FetchPortfolioHistory`]).
+    FetchEquityChart {
+        /// Alpaca `period` query param (e.g., `"1D"`, `"3M"`, `"1A"`).
+        period: String,
+        /// Alpaca `timeframe` query param (e.g., `"5Min"`, `"1H"`, `"1D"`).
+        timeframe: String,
+    },
     /// Fetch portfolio equity history for the given Alpaca API parameters.
     FetchPortfolioHistory {
         /// Alpaca `period` query param (e.g., `"1D"`, `"1W"`, `"1M"`, `"YTD"`).

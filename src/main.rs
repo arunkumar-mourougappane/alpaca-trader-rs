@@ -109,6 +109,7 @@ mod types {
 mod app;
 mod clipboard;
 mod credentials;
+mod equity_view;
 mod handlers;
 mod history;
 mod input;

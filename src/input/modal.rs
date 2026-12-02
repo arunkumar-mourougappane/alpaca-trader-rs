@@ -380,6 +380,28 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
             Some(Modal::OrderEntry(state))
         }
 
+        Modal::EquityChart => {
+            let target = match key.code {
+                KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('<') | KeyCode::Char(',') => {
+                    Some(app.equity_view.range.shorter())
+                }
+                KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('>') | KeyCode::Char('.') => {
+                    Some(app.equity_view.range.longer())
+                }
+                _ => None,
+            };
+            match (target, key.code) {
+                // At either end of the list there is nothing to switch to.
+                (Some(Some(range)), _) => {
+                    app.equity_view.select(range);
+                    super::request_equity_chart(app);
+                }
+                (None, KeyCode::Char('r')) => super::request_equity_chart(app),
+                _ => {}
+            }
+            Some(Modal::EquityChart)
+        }
+
         Modal::SymbolDetail(symbol) => match key.code {
             KeyCode::Char('o') => {
                 app.modal = Some(Modal::OrderEntry(OrderEntryState::new(symbol.clone())));
@@ -4945,5 +4967,170 @@ mod tests {
         app.orders = vec![bought];
         press(&mut app, KeyCode::Enter);
         assert!(rx.try_recv().is_ok(), "None PDT fields mean no warning");
+    }
+
+    // ── equity chart ─────────────────────────────────────────────────────────
+
+    use crate::equity_view::ChartRange;
+
+    fn equity_app() -> (crate::app::App, tokio::sync::mpsc::Receiver<Command>) {
+        let (mut app, rx) = submit_app(OrderEntryState::new("AAPL".into()));
+        app.modal = Some(Modal::EquityChart);
+        (app, rx)
+    }
+
+    fn fetch_of(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> (String, String) {
+        match rx.try_recv() {
+            Ok(Command::FetchEquityChart { period, timeframe }) => (period, timeframe),
+            other => panic!("expected FetchEquityChart, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn l_moves_to_the_next_longer_range_and_refetches_with_its_params() {
+        let (mut app, mut rx) = equity_app();
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.equity_view.range, ChartRange::OneWeek);
+        assert_eq!(fetch_of(&mut rx), ("1W".into(), "1H".into()));
+        assert!(app.equity_view.loading);
+        assert!(matches!(app.modal, Some(Modal::EquityChart)));
+    }
+
+    #[test]
+    fn every_range_refetches_with_its_own_period_and_timeframe() {
+        let (mut app, mut rx) = equity_app();
+        let mut seen = vec![];
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Right);
+            seen.push(fetch_of(&mut rx));
+        }
+        assert_eq!(
+            seen,
+            [
+                ("1W".to_string(), "1H".to_string()),
+                ("1M".into(), "1D".into()),
+                ("3M".into(), "1D".into()),
+                ("1A".into(), "1D".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_alternate_keys_all_change_the_range() {
+        for (forward, back) in [
+            (KeyCode::Char('>'), KeyCode::Char('<')),
+            (KeyCode::Char('.'), KeyCode::Char(',')),
+            (KeyCode::Right, KeyCode::Left),
+            (KeyCode::Char('l'), KeyCode::Char('h')),
+        ] {
+            let (mut app, mut rx) = equity_app();
+            press(&mut app, forward);
+            assert_eq!(app.equity_view.range, ChartRange::OneWeek, "{forward:?}");
+            press(&mut app, back);
+            assert_eq!(app.equity_view.range, ChartRange::OneDay, "{back:?}");
+            let _ = fetch_of(&mut rx);
+            let _ = fetch_of(&mut rx);
+        }
+    }
+
+    #[test]
+    fn the_range_stops_at_both_ends_without_refetching() {
+        let (mut app, mut rx) = equity_app();
+        press(&mut app, KeyCode::Char('h')); // already the shortest
+        assert_eq!(app.equity_view.range, ChartRange::OneDay);
+        assert!(rx.try_recv().is_err(), "nothing to switch to");
+
+        app.equity_view.select(ChartRange::OneYear);
+        press(&mut app, KeyCode::Char('l')); // already the longest
+        assert_eq!(app.equity_view.range, ChartRange::OneYear);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn switching_range_drops_the_old_series_so_it_is_not_mislabelled() {
+        let (mut app, _rx) = equity_app();
+        app.equity_view
+            .accept("1D", vec![Some(1.0), Some(2.0)], vec![1, 2]);
+        press(&mut app, KeyCode::Char('l'));
+        assert!(app.equity_view.equity.is_empty());
+        assert_eq!(app.equity_view.loaded_for, None);
+    }
+
+    #[test]
+    fn r_reloads_the_current_range_and_keeps_the_data_on_screen() {
+        let (mut app, mut rx) = equity_app();
+        app.equity_view.select(ChartRange::ThreeMonths);
+        app.equity_view.accept("3M", vec![Some(1.0)], vec![1]);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(fetch_of(&mut rx), ("3M".into(), "1D".into()));
+        assert_eq!(
+            app.equity_view.equity.len(),
+            1,
+            "old data stays until the new arrives"
+        );
+        assert!(app.equity_view.loading);
+    }
+
+    #[test]
+    fn r_clears_an_earlier_failure() {
+        let (mut app, mut rx) = equity_app();
+        app.equity_view.fail("1D", "boom".into());
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.equity_view.error, None);
+        let _ = fetch_of(&mut rx);
+    }
+
+    #[test]
+    fn other_keys_do_nothing_and_esc_closes() {
+        let (mut app, mut rx) = equity_app();
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('j'));
+        assert!(matches!(app.modal, Some(Modal::EquityChart)));
+        assert!(rx.try_recv().is_err());
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn a_closed_command_channel_is_reported_in_the_chart() {
+        let (mut app, rx) = equity_app();
+        drop(rx);
+        press(&mut app, KeyCode::Char('l'));
+        assert!(!app.equity_view.loading);
+        assert!(app
+            .equity_view
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Command handler stopped")));
+    }
+
+    #[test]
+    fn a_full_command_queue_is_reported_as_busy() {
+        use crate::config::{AlpacaConfig, AlpacaEnv};
+        let (command_tx, _rx) = tokio::sync::mpsc::channel(1);
+        command_tx.try_send(Command::FetchNews("X".into())).unwrap();
+        let (symbol_tx, _) = tokio::sync::watch::channel(vec![]);
+        let mut app = crate::app::App::new(
+            AlpacaConfig {
+                base_url: "http://localhost".into(),
+                key: "k".into(),
+                secret: "s".into(),
+                env: AlpacaEnv::Paper,
+                dry_run: false,
+            },
+            crate::prefs::AppPrefs::default(),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            command_tx,
+            symbol_tx,
+        );
+        app.modal = Some(Modal::EquityChart);
+        press(&mut app, KeyCode::Char('l'));
+        assert!(!app.equity_view.loading);
+        assert!(app
+            .equity_view
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("System busy")));
     }
 }

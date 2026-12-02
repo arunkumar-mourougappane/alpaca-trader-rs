@@ -64,6 +64,7 @@ alpaca-trader-rs/
 │   ├── main.rs             # Binary entry point: runtime setup, main loop
 │   ├── app.rs              # App state — the TEA Model
 │   ├── history.rs          # HistoryState: trade history rows, filters, filter prompt
+│   ├── equity_view.rs      # Equity chart ranges, series, return/high/low stats, number formatting
 │   ├── update.rs           # update(state, event) — the TEA Update function
 │   ├── commands.rs         # Command enum: mutation requests from input to REST handler
 │   ├── prefs.rs            # AppPrefs: user preferences persisted to config.toml
@@ -91,6 +92,7 @@ alpaca-trader-rs/
 │       ├── charts.rs       # Shared braille line-chart renderer and crosshair logic
 │       ├── dashboard.rs    # Header, tab bar, status bar layout
 │       ├── formatting.rs   # Currency, percentage, and volume formatting helpers
+│       ├── equity_chart.rs # Full-size equity curve modal with range selector and high/low markers
 │       ├── history.rs      # Trade history table + filter line + realised P&L total
 │       ├── modals.rs       # All modals: OrderEntry, SymbolDetail, PositionDetail, Help, etc.
 │       ├── orders.rs       # Orders table + sub-tabs + sort/filter indicators
