@@ -174,16 +174,15 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
                 c.negative_style()
             };
 
-            let qty_str = o
-                .qty
-                .as_deref()
-                .or(o.notional.as_deref())
-                .unwrap_or("—")
-                .to_string();
+            // A share count, or for a notional order the dollar amount.
+            let qty_str = match (o.qty, o.notional) {
+                (Some(q), _) => q.normalize().to_string(),
+                (None, Some(n)) => format_price(n),
+                (None, None) => "—".to_string(),
+            };
 
             let limit_str = o
                 .limit_price
-                .as_deref()
                 .map(format_price)
                 .unwrap_or_else(|| "—".into());
 
@@ -206,14 +205,13 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
             ];
 
             if is_filled_tab {
-                let filled_qty_str = if o.filled_qty == "0" || o.filled_qty.is_empty() {
+                let filled_qty_str = if o.filled_qty.is_zero() {
                     "—".into()
                 } else {
-                    o.filled_qty.clone()
+                    o.filled_qty.normalize().to_string()
                 };
                 let fill_price_str = o
                     .filled_avg_price
-                    .as_deref()
                     .map(format_price)
                     .unwrap_or_else(|| "—".into());
                 cells.push(Cell::from(filled_qty_str));
@@ -254,6 +252,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
 mod tests {
     use crate::app::test_helpers::{make_order, make_test_app};
     use crate::ui::test_helpers::render_to_string;
+    use rust_decimal_macros::dec;
 
     fn render_orders_to_string(app: &mut crate::app::App) -> String {
         render_to_string(100, 20, |frame| {
@@ -317,14 +316,14 @@ mod tests {
             id: "sell-id".into(),
             symbol: "TSLA".into(),
             side: "sell".into(),
-            qty: Some("5".into()),
+            qty: Some(dec!(5)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -341,14 +340,14 @@ mod tests {
             id: "limit-id".into(),
             symbol: "NVDA".into(),
             side: "buy".into(),
-            qty: Some("2".into()),
+            qty: Some(dec!(2)),
             notional: None,
             order_type: "limit".into(),
-            limit_price: Some("500.00".into()),
+            limit_price: Some(dec!(500.00)),
             status: "new".into(),
             submitted_at: Some("2024-01-15T10:30:00Z".into()),
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -386,15 +385,15 @@ mod tests {
             id: "filled-id".into(),
             symbol: "MSFT".into(),
             side: "buy".into(),
-            qty: Some("3".into()),
+            qty: Some(dec!(3)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: None,
             filled_at: Some("2024-06-01T14:00:00Z".into()),
-            filled_qty: "3".into(),
-            filled_avg_price: Some("425.50".into()),
+            filled_qty: dec!(3),
+            filled_avg_price: Some(dec!(425.50)),
             time_in_force: "day".into(),
         });
         app.orders_subtab = OrdersSubTab::Filled;
@@ -414,14 +413,14 @@ mod tests {
             id: "filled-id2".into(),
             symbol: "AMZN".into(),
             side: "sell".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -469,14 +468,14 @@ mod tests {
             id: id.into(),
             symbol: symbol.into(),
             side: "buy".into(),
-            qty: Some("5".into()),
+            qty: Some(dec!(5)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         }
@@ -571,14 +570,14 @@ mod tests {
             id: id.into(),
             symbol: symbol.into(),
             side: side.into(),
-            qty: Some("5".into()),
+            qty: Some(dec!(5)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: status.into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         }
@@ -673,14 +672,14 @@ mod tests {
             id: "early".into(),
             symbol: "AAPL".into(),
             side: "buy".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: Some("2024-01-01T09:30:00Z".into()),
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -688,14 +687,14 @@ mod tests {
             id: "late".into(),
             symbol: "TSLA".into(),
             side: "buy".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: Some("2024-06-01T09:30:00Z".into()),
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -737,13 +736,13 @@ mod tests {
             symbol: "SPY".into(),
             side: "buy".into(),
             qty: None,
-            notional: Some("500.00".into()),
+            notional: Some(dec!(500.00)),
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -773,14 +772,14 @@ mod tests {
             id: "short".into(),
             symbol: "AAPL".into(),
             side: "buy".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -796,14 +795,14 @@ mod tests {
             id: "ts-order".into(),
             symbol: "GOOG".into(),
             side: "buy".into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "new".into(),
             submitted_at: Some("2024-03-15T14:35:00Z".into()),
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -850,14 +849,14 @@ mod tests {
             id: "fq-zero".into(),
             symbol: "AMZN".into(),
             side: "buy".into(),
-            qty: Some("5".into()),
+            qty: Some(dec!(5)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: "0".into(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });
@@ -875,14 +874,14 @@ mod tests {
             id: "fq-empty".into(),
             symbol: "META".into(),
             side: "buy".into(),
-            qty: Some("3".into()),
+            qty: Some(dec!(3)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: None,
             filled_at: None,
-            filled_qty: String::new(),
+            filled_qty: dec!(0),
             filled_avg_price: None,
             time_in_force: "day".into(),
         });

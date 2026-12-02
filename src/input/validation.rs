@@ -1,4 +1,7 @@
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use rust_decimal::Decimal;
+
+use crate::types::format_cents;
 
 use crate::app::{App, FullOrderType, OrderEntryState, OrderSide, TrailType};
 
@@ -14,7 +17,7 @@ use crate::app::{App, FullOrderType, OrderEntryState, OrderSide, TrailType};
 /// Extended-hours limit orders are allowed when `extended_hours_ok` is `true`.
 pub(crate) fn validate(
     state: &OrderEntryState,
-    buying_power: f64,
+    buying_power: Decimal,
     market_open: bool,
     extended_hours_ok: bool,
 ) -> Option<String> {
@@ -49,23 +52,25 @@ pub(crate) fn validate(
     }
 
     // 4. Quantity must be a positive number (if provided).
-    let qty: Option<f64> = if state.qty_input.is_empty() {
+    let qty: Option<Decimal> = if state.qty_input.is_empty() {
         None
     } else {
-        match state.qty_input.parse::<f64>() {
-            Ok(v) if v > 0.0 => Some(v),
+        match state.qty_input.parse::<Decimal>() {
+            Ok(v) if v > Decimal::ZERO => Some(v),
             Ok(_) => return Some("Quantity must be greater than zero".into()),
             Err(_) => return Some("Quantity is not a valid number".into()),
         }
     };
 
     // 5. Limit price — required for Limit and StopLimit orders.
-    let price: Option<f64> = match state.order_type {
-        FullOrderType::Limit | FullOrderType::StopLimit => match state.price_input.parse::<f64>() {
-            Ok(v) if v > 0.0 => Some(v),
-            Ok(_) => return Some("Price must be greater than zero".into()),
-            Err(_) => return Some("Price is not a valid number for a LIMIT order".into()),
-        },
+    let price: Option<Decimal> = match state.order_type {
+        FullOrderType::Limit | FullOrderType::StopLimit => {
+            match state.price_input.parse::<Decimal>() {
+                Ok(v) if v > Decimal::ZERO => Some(v),
+                Ok(_) => return Some("Price must be greater than zero".into()),
+                Err(_) => return Some("Price is not a valid number for a LIMIT order".into()),
+            }
+        }
         _ => None,
     };
 
@@ -74,8 +79,8 @@ pub(crate) fn validate(
         state.order_type,
         FullOrderType::Stop | FullOrderType::StopLimit
     ) {
-        match state.stop_price_input.parse::<f64>() {
-            Ok(v) if v > 0.0 => {}
+        match state.stop_price_input.parse::<Decimal>() {
+            Ok(v) if v > Decimal::ZERO => {}
             Ok(_) => return Some("Stop price must be greater than zero".into()),
             Err(_) => return Some("Stop price is not a valid number".into()),
         }
@@ -83,8 +88,8 @@ pub(crate) fn validate(
 
     // 7. Trail amount — required for TrailingStop orders.
     if state.order_type == FullOrderType::TrailingStop {
-        match state.trail_input.parse::<f64>() {
-            Ok(v) if v > 0.0 => {}
+        match state.trail_input.parse::<Decimal>() {
+            Ok(v) if v > Decimal::ZERO => {}
             Ok(_) => {
                 let unit = if state.trail_type == TrailType::Percent {
                     "%"
@@ -102,8 +107,9 @@ pub(crate) fn validate(
         let est_total = q * p;
         if est_total > buying_power {
             return Some(format!(
-                "Order total ${:.2} exceeds buying power ${:.2}",
-                est_total, buying_power
+                "Order total ${} exceeds buying power ${}",
+                format_cents(est_total),
+                format_cents(buying_power)
             ));
         }
     }
@@ -120,19 +126,19 @@ pub(crate) fn validate(
         ) {
             return Some("Bracket orders require a Market or Limit entry type".into());
         }
-        let tp: f64 = match state.take_profit_price.parse::<f64>() {
-            Ok(v) if v > 0.0 => v,
+        let tp: Decimal = match state.take_profit_price.parse::<Decimal>() {
+            Ok(v) if v > Decimal::ZERO => v,
             Ok(_) => return Some("Take-profit price must be greater than zero".into()),
             Err(_) => return Some("Take-profit price is not a valid number".into()),
         };
-        let sl: f64 = match state.stop_loss_price.parse::<f64>() {
-            Ok(v) if v > 0.0 => v,
+        let sl: Decimal = match state.stop_loss_price.parse::<Decimal>() {
+            Ok(v) if v > Decimal::ZERO => v,
             Ok(_) => return Some("Stop-loss price must be greater than zero".into()),
             Err(_) => return Some("Stop-loss price is not a valid number".into()),
         };
         if !state.stop_loss_limit_price.is_empty() {
-            match state.stop_loss_limit_price.parse::<f64>() {
-                Ok(v) if v > 0.0 => {}
+            match state.stop_loss_limit_price.parse::<Decimal>() {
+                Ok(v) if v > Decimal::ZERO => {}
                 Ok(_) => return Some("Stop-loss limit price must be greater than zero".into()),
                 Err(_) => return Some("Stop-loss limit price is not a valid number".into()),
             }
@@ -143,11 +149,11 @@ pub(crate) fn validate(
                 return Some("Take-profit must be above stop-loss for a buy bracket order".into());
             }
             // If we have a limit entry price, TP must be above it and SL must be below.
-            if let Ok(entry) = state.price_input.parse::<f64>() {
-                if entry > 0.0 && tp <= entry {
+            if let Ok(entry) = state.price_input.parse::<Decimal>() {
+                if entry > Decimal::ZERO && tp <= entry {
                     return Some("Take-profit must be above the limit entry price".into());
                 }
-                if entry > 0.0 && sl >= entry {
+                if entry > Decimal::ZERO && sl >= entry {
                     return Some("Stop-loss must be below the limit entry price".into());
                 }
             }
@@ -198,7 +204,7 @@ pub(crate) fn is_valid_symbol(symbol: &str) -> bool {
 const DAY_TRADE_LIMIT: u32 = 3;
 
 /// Equity below which the pattern-day-trader rule applies.
-const PDT_MIN_EQUITY: f64 = 25_000.0;
+const PDT_MIN_EQUITY: Decimal = Decimal::from_parts(25_000, 0, 0, false, 0);
 
 /// What the pre-flight checks need to know about the account and market.
 ///
@@ -207,10 +213,10 @@ const PDT_MIN_EQUITY: f64 = 25_000.0;
 /// since 0.9.0.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Preflight {
-    /// Buying power, `None` when the account is not loaded or it did not parse.
-    pub buying_power: Option<f64>,
+    /// Buying power, `None` when the account is not loaded.
+    pub buying_power: Option<Decimal>,
     /// Account equity, `None` when unknown.
-    pub equity: Option<f64>,
+    pub equity: Option<Decimal>,
     /// Day trades in the rolling five business days, `None` when unreported.
     pub daytrade_count: Option<u32>,
     /// Whether the account is flagged as a pattern day trader, `None` when unreported.
@@ -218,7 +224,7 @@ pub(crate) struct Preflight {
     /// `true` when the market clock has been loaded.
     pub clock_known: bool,
     /// Most recent price for the symbol, `None` when no quote or trade is known.
-    pub last_price: Option<f64>,
+    pub last_price: Option<Decimal>,
     /// `true` when the account already traded the symbol the other way today,
     /// so this order would probably complete a same-day round trip.
     pub same_day_round_trip: bool,
@@ -248,7 +254,11 @@ fn trading_date(t: DateTime<Utc>) -> NaiveDate {
 /// warning asks for confirmation, a notice only says a check was skipped.
 pub(crate) fn preflight(state: &OrderEntryState, ctx: &Preflight) -> Findings {
     let mut out = Findings::default();
-    let qty = state.qty_input.parse::<f64>().ok().filter(|q| *q > 0.0);
+    let qty = state
+        .qty_input
+        .parse::<Decimal>()
+        .ok()
+        .filter(|q| *q > Decimal::ZERO);
     let is_market = state.order_type == FullOrderType::Market;
     let spends_buying_power = state.side != OrderSide::Sell;
 
@@ -272,7 +282,10 @@ pub(crate) fn preflight(state: &OrderEntryState, ctx: &Preflight) -> Findings {
                     let est = q * price;
                     if est > bp {
                         out.warnings.push(format!(
-                            "Estimated total ${est:.2} ({q} × last ${price:.2}) exceeds buying power ${bp:.2}"
+                            "Estimated total ${} ({q} × last ${}) exceeds buying power ${}",
+                            format_cents(est),
+                            format_cents(price),
+                            format_cents(bp)
                         ));
                     }
                 }
@@ -306,7 +319,8 @@ fn pdt_warning(ctx: &Preflight) -> Option<String> {
     if ctx.pattern_day_trader == Some(true) && under_limit {
         let equity = ctx.equity.unwrap_or_default();
         return Some(format!(
-            "Account is flagged as a pattern day trader with equity ${equity:.2} under $25,000 — a same-day round trip may be rejected or restrict the account"
+            "Account is flagged as a pattern day trader with equity ${} under $25,000 — a same-day round trip may be rejected or restrict the account",
+            format_cents(equity)
         ));
     }
     // With equity of $25,000 or more the rule does not apply.
@@ -341,7 +355,7 @@ fn traded_opposite_side_today(
     app.orders.iter().any(|o| {
         o.symbol.eq_ignore_ascii_case(symbol)
             && o.side.eq_ignore_ascii_case(opposite)
-            && o.filled_qty.parse::<f64>().is_ok_and(|q| q > 0.0)
+            && o.filled_qty > Decimal::ZERO
             && o.filled_at
                 .as_deref()
                 .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
@@ -351,8 +365,14 @@ fn traded_opposite_side_today(
 
 /// Latest known price for `symbol`: the live ask, else the bid, else the last
 /// trade from the snapshot.
-fn last_price(app: &App, symbol: &str) -> Option<f64> {
-    let positive = |v: Option<f64>| v.filter(|p| *p > 0.0);
+///
+/// Market data arrives as floating-point numbers, so this is where a price
+/// becomes an exact [`Decimal`].
+fn last_price(app: &App, symbol: &str) -> Option<Decimal> {
+    let positive = |v: Option<f64>| {
+        v.filter(|p| *p > 0.0)
+            .and_then(|p| Decimal::try_from(p).ok())
+    };
     app.quotes
         .get(symbol)
         .and_then(|q| positive(q.ap).or(positive(q.bp)))
@@ -375,8 +395,8 @@ impl Preflight {
             .map_or_else(Utc::now, |t| t.with_timezone(&Utc));
         let symbol = state.symbol.trim().to_uppercase();
         Self {
-            buying_power: account.and_then(|a| a.buying_power.trim().parse().ok()),
-            equity: account.and_then(|a| a.equity.trim().parse().ok()),
+            buying_power: account.map(|a| a.buying_power),
+            equity: account.map(|a| a.equity),
             daytrade_count: account.and_then(|a| a.daytrade_count),
             pattern_day_trader: account.and_then(|a| a.pattern_day_trader),
             clock_known: app.clock.is_some(),
@@ -390,6 +410,7 @@ impl Preflight {
 mod tests {
     use super::*;
     use crate::app::{FullOrderType, OrderEntryState, TrailType};
+    use rust_decimal_macros::dec;
 
     fn base_state() -> OrderEntryState {
         let mut s = OrderEntryState::new("AAPL".into());
@@ -440,101 +461,101 @@ mod tests {
     #[test]
     fn valid_limit_order_returns_none() {
         let state = base_state();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn valid_market_order_returns_none() {
         let state = base_market_state();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn empty_symbol_fails() {
         let mut state = base_state();
         state.symbol.clear();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn whitespace_only_symbol_fails() {
         let mut state = base_state();
         state.symbol = "   ".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn zero_qty_fails() {
         let mut state = base_state();
         state.qty_input = "0".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn negative_qty_fails() {
         let mut state = base_state();
         state.qty_input = "-5".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn non_numeric_qty_fails() {
         let mut state = base_state();
         state.qty_input = "abc".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn empty_qty_is_allowed_as_notional() {
         let mut state = base_state();
         state.qty_input.clear();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn zero_price_on_limit_fails() {
         let mut state = base_state();
         state.price_input = "0".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn negative_price_on_limit_fails() {
         let mut state = base_state();
         state.price_input = "-1.0".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn non_numeric_price_on_limit_fails() {
         let mut state = base_state();
         state.price_input = "abc".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn price_not_required_for_market_order() {
         let state = base_market_state();
         // price_input is ignored for MARKET orders
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn total_exceeding_buying_power_fails() {
         let state = base_state(); // 10 shares × $150 = $1500
-        assert!(validate(&state, 1_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(1000.0), true, false).is_some());
     }
 
     #[test]
     fn total_exactly_at_buying_power_passes() {
         let state = base_state(); // 10 × 150 = 1500
-        assert_eq!(validate(&state, 1_500.0, true, false), None);
+        assert_eq!(validate(&state, dec!(1500.0), true, false), None);
     }
 
     #[test]
     fn error_message_contains_amounts_when_exceeding_buying_power() {
         let state = base_state(); // 10 × 150 = $1500
-        let msg = validate(&state, 500.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(500.0), true, false).expect("should fail");
         assert!(msg.contains("1500.00"), "got: {msg}");
         assert!(msg.contains("500.00"), "got: {msg}");
     }
@@ -545,7 +566,7 @@ mod tests {
     fn day_order_when_market_closed_fails() {
         let mut state = base_state();
         state.gtc_order = false; // DAY
-        let msg = validate(&state, 10_000.0, false, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), false, false).expect("should fail");
         assert!(
             msg.to_lowercase().contains("closed") || msg.to_lowercase().contains("gtc"),
             "expected closed/GTC mention, got: {msg}"
@@ -556,13 +577,13 @@ mod tests {
     fn gtc_order_when_market_closed_passes() {
         let mut state = base_state();
         state.gtc_order = true; // GTC — valid outside market hours
-        assert_eq!(validate(&state, 10_000.0, false, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), false, false), None);
     }
 
     #[test]
     fn day_order_when_market_open_passes() {
         let state = base_state(); // DAY, market open
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
@@ -570,7 +591,7 @@ mod tests {
         let mut state = base_state();
         state.gtc_order = false;
         state.qty_input = "-99".into();
-        let msg = validate(&state, 10_000.0, false, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), false, false).expect("should fail");
         assert!(
             msg.to_lowercase().contains("closed") || msg.to_lowercase().contains("gtc"),
             "market-closed check should run before qty check; got: {msg}"
@@ -582,28 +603,28 @@ mod tests {
     #[test]
     fn valid_stop_order_returns_none() {
         let state = base_stop_state();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn stop_order_missing_stop_price_fails() {
         let mut state = base_stop_state();
         state.stop_price_input.clear();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn stop_order_zero_stop_price_fails() {
         let mut state = base_stop_state();
         state.stop_price_input = "0".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn stop_order_invalid_stop_price_fails() {
         let mut state = base_stop_state();
         state.stop_price_input = "abc".into();
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(
             msg.to_lowercase().contains("stop"),
             "error should mention stop; got: {msg}"
@@ -615,21 +636,21 @@ mod tests {
     #[test]
     fn valid_stop_limit_order_returns_none() {
         let state = base_stop_limit_state();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn stop_limit_missing_limit_price_fails() {
         let mut state = base_stop_limit_state();
         state.price_input.clear();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn stop_limit_missing_stop_price_fails() {
         let mut state = base_stop_limit_state();
         state.stop_price_input.clear();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     // ── Trailing stop order ───────────────────────────────────────────────────
@@ -637,7 +658,7 @@ mod tests {
     #[test]
     fn valid_trailing_stop_dollar_returns_none() {
         let state = base_trailing_stop_state();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
@@ -645,28 +666,28 @@ mod tests {
         let mut state = base_trailing_stop_state();
         state.trail_type = TrailType::Percent;
         state.trail_input = "2.0".into();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn trailing_stop_missing_trail_amount_fails() {
         let mut state = base_trailing_stop_state();
         state.trail_input.clear();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn trailing_stop_zero_trail_amount_fails() {
         let mut state = base_trailing_stop_state();
         state.trail_input = "0".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn trailing_stop_invalid_trail_amount_fails() {
         let mut state = base_trailing_stop_state();
         state.trail_input = "bad".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
@@ -674,7 +695,7 @@ mod tests {
         let mut state = base_trailing_stop_state();
         state.trail_type = TrailType::Percent;
         state.trail_input = "0".into();
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(msg.contains('%'), "error should mention % unit; got: {msg}");
     }
 
@@ -685,7 +706,7 @@ mod tests {
         let mut state = base_state();
         state.extended_hours = true;
         state.gtc_order = false;
-        assert_eq!(validate(&state, 10_000.0, false, true), None);
+        assert_eq!(validate(&state, dec!(10000.0), false, true), None);
     }
 
     #[test]
@@ -694,7 +715,7 @@ mod tests {
         state.extended_hours = true;
         state.gtc_order = false;
         // extended_hours_ok = false → fully closed
-        let msg = validate(&state, 10_000.0, false, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), false, false).expect("should fail");
         assert!(
             msg.to_lowercase().contains("closed") || msg.to_lowercase().contains("gtc"),
             "got: {msg}"
@@ -705,7 +726,7 @@ mod tests {
     fn extended_hours_on_non_limit_order_fails() {
         let mut state = base_stop_state();
         state.extended_hours = true;
-        let msg = validate(&state, 10_000.0, true, true).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, true).expect("should fail");
         assert!(msg.to_lowercase().contains("extended"), "got: {msg}");
     }
 
@@ -714,7 +735,7 @@ mod tests {
         let mut state = base_state();
         state.extended_hours = true;
         state.gtc_order = true;
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(
             msg.to_lowercase().contains("extended") || msg.to_lowercase().contains("day"),
             "got: {msg}"
@@ -737,7 +758,7 @@ mod tests {
     #[test]
     fn valid_bracket_market_buy_returns_none() {
         let state = base_bracket_state();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
@@ -745,7 +766,7 @@ mod tests {
         let mut state = base_bracket_state();
         state.order_type = FullOrderType::Limit;
         state.price_input = "175.00".into();
-        assert_eq!(validate(&state, 100_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(100000.0), true, false), None);
     }
 
     #[test]
@@ -753,7 +774,7 @@ mod tests {
         use crate::app::OrderSide;
         let mut state = base_bracket_state();
         state.side = OrderSide::SellShort;
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(
             msg.to_lowercase().contains("bracket") || msg.to_lowercase().contains("short"),
             "got: {msg}"
@@ -765,7 +786,7 @@ mod tests {
         let mut state = base_bracket_state();
         state.order_type = FullOrderType::TrailingStop;
         state.trail_input = "5.00".into();
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(msg.to_lowercase().contains("bracket"), "got: {msg}");
     }
 
@@ -773,14 +794,14 @@ mod tests {
     fn bracket_missing_take_profit_fails() {
         let mut state = base_bracket_state();
         state.take_profit_price.clear();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn bracket_missing_stop_loss_fails() {
         let mut state = base_bracket_state();
         state.stop_loss_price.clear();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
@@ -789,7 +810,7 @@ mod tests {
         // Inverted: TP below SL for a buy order
         state.take_profit_price = "160.00".into();
         state.stop_loss_price = "170.00".into();
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(
             msg.to_lowercase().contains("take-profit") || msg.to_lowercase().contains("stop-loss"),
             "got: {msg}"
@@ -803,7 +824,7 @@ mod tests {
         state.price_input = "175.00".into();
         state.take_profit_price = "185.00".into();
         state.stop_loss_price = "165.00".into();
-        assert_eq!(validate(&state, 100_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(100000.0), true, false), None);
     }
 
     #[test]
@@ -813,7 +834,7 @@ mod tests {
         state.price_input = "175.00".into();
         state.take_profit_price = "170.00".into(); // below entry
         state.stop_loss_price = "160.00".into();
-        let msg = validate(&state, 100_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(100000.0), true, false).expect("should fail");
         assert!(msg.to_lowercase().contains("take-profit"), "got: {msg}");
     }
 
@@ -824,7 +845,7 @@ mod tests {
         state.price_input = "175.00".into();
         state.take_profit_price = "185.00".into();
         state.stop_loss_price = "180.00".into(); // above entry
-        let msg = validate(&state, 100_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(100000.0), true, false).expect("should fail");
         assert!(msg.to_lowercase().contains("stop-loss"), "got: {msg}");
     }
 
@@ -832,21 +853,21 @@ mod tests {
     fn bracket_optional_sl_limit_price_valid() {
         let mut state = base_bracket_state();
         state.stop_loss_limit_price = "164.00".into();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
     fn bracket_invalid_sl_limit_price_fails() {
         let mut state = base_bracket_state();
         state.stop_loss_limit_price = "bad".into();
-        assert!(validate(&state, 10_000.0, true, false).is_some());
+        assert!(validate(&state, dec!(10000.0), true, false).is_some());
     }
 
     #[test]
     fn bracket_zero_take_profit_fails() {
         let mut state = base_bracket_state();
         state.take_profit_price = "0".into();
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(msg.to_lowercase().contains("take-profit"), "got: {msg}");
     }
 
@@ -854,7 +875,7 @@ mod tests {
     fn bracket_zero_stop_loss_fails() {
         let mut state = base_bracket_state();
         state.stop_loss_price = "0".into();
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(msg.to_lowercase().contains("stop-loss"), "got: {msg}");
     }
 
@@ -862,7 +883,7 @@ mod tests {
     fn bracket_zero_sl_limit_price_fails() {
         let mut state = base_bracket_state();
         state.stop_loss_limit_price = "0".into();
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(msg.to_lowercase().contains("stop-loss limit"), "got: {msg}");
     }
 
@@ -872,7 +893,7 @@ mod tests {
         let mut state = base_bracket_state();
         state.side = OrderSide::Sell;
         // For a sell bracket, TP must be below SL. TP=185, SL=165 → TP > SL → should fail.
-        let msg = validate(&state, 10_000.0, true, false).expect("should fail");
+        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
         assert!(msg.to_lowercase().contains("take-profit"), "got: {msg}");
     }
 
@@ -883,7 +904,7 @@ mod tests {
         state.side = OrderSide::Sell;
         state.take_profit_price = "165.00".into();
         state.stop_loss_price = "185.00".into();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     // ── symbol format ────────────────────────────────────────────────────────
@@ -931,7 +952,7 @@ mod tests {
     fn validate_names_the_malformed_symbol() {
         let mut state = base_state();
         state.symbol = "AA PL".into();
-        let msg = validate(&state, 10_000.0, true, false).unwrap();
+        let msg = validate(&state, dec!(10000.0), true, false).unwrap();
         assert!(msg.contains("'AA PL'"), "{msg}");
         assert!(msg.contains("not a valid symbol"), "{msg}");
     }
@@ -941,7 +962,7 @@ mod tests {
         let mut state = base_state();
         state.symbol = "  ".into();
         assert_eq!(
-            validate(&state, 10_000.0, true, false),
+            validate(&state, dec!(10000.0), true, false),
             Some("Symbol cannot be empty".into())
         );
     }
@@ -950,9 +971,9 @@ mod tests {
     fn validate_accepts_class_shares_and_crypto_pairs() {
         let mut state = base_state();
         state.symbol = "BRK.B".into();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
         state.symbol = "BTC/USD".into();
-        assert_eq!(validate(&state, 10_000.0, true, false), None);
+        assert_eq!(validate(&state, dec!(10000.0), true, false), None);
     }
 
     #[test]
@@ -960,7 +981,7 @@ mod tests {
         let mut state = base_state();
         state.qty_input = "0".into();
         assert_eq!(
-            validate(&state, 10_000.0, true, false),
+            validate(&state, dec!(10000.0), true, false),
             Some("Quantity must be greater than zero".into())
         );
     }
@@ -969,8 +990,8 @@ mod tests {
 
     fn ctx() -> Preflight {
         Preflight {
-            buying_power: Some(10_000.0),
-            equity: Some(10_000.0),
+            buying_power: Some(dec!(10000.0)),
+            equity: Some(dec!(10000.0)),
             clock_known: true,
             same_day_round_trip: true,
             ..Default::default()
@@ -1029,7 +1050,7 @@ mod tests {
     fn a_flagged_account_under_25k_warns_with_its_equity() {
         let c = Preflight {
             pattern_day_trader: Some(true),
-            equity: Some(12_345.67),
+            equity: Some(dec!(12345.67)),
             ..ctx()
         };
         let w = warnings(&base_state(), &c);
@@ -1052,7 +1073,7 @@ mod tests {
     fn a_flagged_account_with_25k_or_more_does_not_warn() {
         let c = Preflight {
             pattern_day_trader: Some(true),
-            equity: Some(25_000.0),
+            equity: Some(dec!(25000.0)),
             daytrade_count: Some(4),
             ..ctx()
         };
@@ -1104,7 +1125,7 @@ mod tests {
     fn market_ctx() -> Preflight {
         Preflight {
             same_day_round_trip: false,
-            last_price: Some(100.0),
+            last_price: Some(dec!(100.0)),
             ..ctx()
         }
     }
@@ -1251,7 +1272,7 @@ mod tests {
         let mut o = make_order("o1", "filled");
         o.symbol = symbol.into();
         o.side = side.into();
-        o.filled_qty = "5".into();
+        o.filled_qty = dec!(5);
         o.filled_at = Some(at.into());
         o
     }
@@ -1282,30 +1303,17 @@ mod tests {
     fn gather_reads_the_account_fields() {
         let mut app = make_test_app();
         app.account = Some(AccountInfo {
-            buying_power: " 5000.50 ".into(),
-            equity: "12000".into(),
+            buying_power: dec!(5000.50),
+            equity: dec!(12000),
             daytrade_count: Some(2),
             pattern_day_trader: Some(false),
             ..Default::default()
         });
         let g = Preflight::gather(&app, &base_state());
-        assert_eq!(g.buying_power, Some(5000.5));
-        assert_eq!(g.equity, Some(12_000.0));
+        assert_eq!(g.buying_power, Some(dec!(5000.5)));
+        assert_eq!(g.equity, Some(dec!(12000.0)));
         assert_eq!(g.daytrade_count, Some(2));
         assert_eq!(g.pattern_day_trader, Some(false));
-    }
-
-    #[test]
-    fn gather_treats_unparsable_money_as_unknown_not_zero() {
-        let mut app = make_test_app();
-        app.account = Some(AccountInfo {
-            buying_power: "N/A".into(),
-            equity: "".into(),
-            ..Default::default()
-        });
-        let g = Preflight::gather(&app, &base_state());
-        assert_eq!(g.buying_power, None);
-        assert_eq!(g.equity, None);
     }
 
     #[test]
@@ -1326,24 +1334,24 @@ mod tests {
         );
         assert_eq!(
             Preflight::gather(&app, &base_state()).last_price,
-            Some(99.0)
+            Some(dec!(99.0))
         );
         app.quotes.insert("AAPL".into(), quote(None, Some(101.0)));
         assert_eq!(
             Preflight::gather(&app, &base_state()).last_price,
-            Some(101.0)
+            Some(dec!(101.0))
         );
         app.quotes
             .insert("AAPL".into(), quote(Some(102.0), Some(101.0)));
         assert_eq!(
             Preflight::gather(&app, &base_state()).last_price,
-            Some(102.0)
+            Some(dec!(102.0))
         );
         // A zero ask (no quote yet) is not a price.
         app.quotes.insert("AAPL".into(), quote(Some(0.0), None));
         assert_eq!(
             Preflight::gather(&app, &base_state()).last_price,
-            Some(99.0)
+            Some(dec!(99.0))
         );
     }
 
@@ -1360,7 +1368,10 @@ mod tests {
         );
         let mut state = base_state();
         state.symbol = " aapl ".into();
-        assert_eq!(Preflight::gather(&app, &state).last_price, Some(150.0));
+        assert_eq!(
+            Preflight::gather(&app, &state).last_price,
+            Some(dec!(150.0))
+        );
     }
 
     #[test]
@@ -1415,7 +1426,7 @@ mod tests {
         );
 
         let mut unfilled = filled("AAPL", "buy", "2026-12-02T15:00:00Z");
-        unfilled.filled_qty = "0".into();
+        unfilled.filled_qty = dec!(0);
         app.orders = vec![unfilled];
         assert!(
             !Preflight::gather(&app, &sell).same_day_round_trip,
@@ -1426,9 +1437,7 @@ mod tests {
         no_time.filled_at = None;
         let mut bad_time = filled("AAPL", "buy", "not a time");
         bad_time.filled_at = Some("not a time".into());
-        let mut bad_qty = filled("AAPL", "buy", "2026-12-02T15:00:00Z");
-        bad_qty.filled_qty = "x".into();
-        app.orders = vec![no_time, bad_time, bad_qty];
+        app.orders = vec![no_time, bad_time];
         assert!(
             !Preflight::gather(&app, &sell).same_day_round_trip,
             "unreadable"
@@ -1468,5 +1477,58 @@ mod tests {
         let mut sell = base_state();
         sell.side = OrderSide::Sell;
         assert!(Preflight::gather(&app, &sell).same_day_round_trip);
+    }
+
+    // ── exact amounts ────────────────────────────────────────────────────────
+
+    #[test]
+    fn partial_decimals_typed_in_the_form_are_accepted() {
+        for qty in ["5.", ".5", "0.000001", "007"] {
+            let mut state = base_state();
+            state.qty_input = qty.into();
+            assert_eq!(
+                validate(&state, dec!(10000), true, false),
+                None,
+                "qty {qty:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lone_dot_or_an_overflowing_amount_is_not_a_number() {
+        for qty in [".", "99999999999999999999999999999"] {
+            let mut state = base_state();
+            state.qty_input = qty.into();
+            assert_eq!(
+                validate(&state, dec!(10000), true, false),
+                Some("Quantity is not a valid number".into()),
+                "qty {qty:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_total_check_is_exact_to_the_cent() {
+        // 3 x 33.33 = 99.99 exactly; as f64 products this kind of total can
+        // land a hair either side of the limit.
+        let mut state = base_state();
+        state.qty_input = "3".into();
+        state.price_input = "33.33".into();
+        assert_eq!(validate(&state, dec!(99.99), true, false), None);
+        assert!(validate(&state, dec!(99.98), true, false).is_some());
+    }
+
+    #[test]
+    fn the_total_in_the_message_is_rounded_not_truncated() {
+        let mut state = base_state();
+        state.qty_input = "3".into();
+        state.price_input = "0.3335".into(); // total 1.0005
+        let msg = validate(&state, dec!(1), true, false).expect("over buying power");
+        assert!(msg.contains("$1.00"), "{msg}");
+        let mut state = base_state();
+        state.qty_input = "1".into();
+        state.price_input = "10.999".into();
+        let msg = validate(&state, dec!(5), true, false).expect("over buying power");
+        assert!(msg.contains("$11.00"), "rounds up, not 10.99: {msg}");
     }
 }

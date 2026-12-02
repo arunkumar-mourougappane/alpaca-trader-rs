@@ -2,9 +2,109 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub use rust_decimal::Decimal;
+
+/// `d` rounded to cents, halves away from zero (`1.005` is `1.01`).
+pub fn round_cents(d: Decimal) -> Decimal {
+    d.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+}
+
+/// `d` as a string with exactly two decimal places, rounded to the nearest
+/// cent: `12.3456` is `"12.35"`.
+///
+/// Use this instead of `format!("{:.2}", d)`: a [`Decimal`] formats with a
+/// precision by **truncating**, so `0.999` would print as `0.99`.
+pub fn format_cents(d: Decimal) -> String {
+    let r = round_cents(d);
+    // Never `-0.00`.
+    if r.is_zero() {
+        format!("{:.2}", Decimal::ZERO)
+    } else {
+        format!("{r:.2}")
+    }
+}
+
+/// serde for money amounts as [`Decimal`].
+///
+/// Alpaca sends amounts as JSON strings (`"150.00"`), so they are read
+/// exactly, with no float in between, and written back as the same string.
+/// The scale is kept: `"150.00"` round-trips as `"150.00"`, not `"150"`, which
+/// is what lets the CSV export write amounts exactly as Alpaca returned them.
+/// A JSON number is accepted too. An amount that does not parse is a decode
+/// error at the boundary instead of a silent zero later.
+pub(crate) mod money {
+    use super::Decimal;
+    use serde::de::{self, Deserializer};
+    use serde::{Deserialize, Serializer};
+    use std::str::FromStr;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    pub(super) enum Raw {
+        Text(String),
+        Int(i64),
+        Float(f64),
+    }
+
+    pub(super) fn parse<E: de::Error>(raw: Raw) -> Result<Option<Decimal>, E> {
+        match raw {
+            Raw::Int(i) => Ok(Some(Decimal::from(i))),
+            Raw::Float(f) => Decimal::try_from(f)
+                .map(Some)
+                .map_err(|_| E::custom(format!("{f} is not a valid amount"))),
+            Raw::Text(t) => {
+                let t = t.trim();
+                if t.is_empty() {
+                    return Ok(None);
+                }
+                Decimal::from_str(t)
+                    .or_else(|_| Decimal::from_scientific(t))
+                    .map(Some)
+                    .map_err(|_| E::custom(format!("'{t}' is not a valid amount")))
+            }
+        }
+    }
+
+    /// A required amount: a string or number; `null` or an empty string is an error.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Decimal, D::Error> {
+        let raw = Raw::deserialize(d)?;
+        parse::<D::Error>(raw)?.ok_or_else(|| de::Error::custom("an amount is required"))
+    }
+
+    /// An amount as its exact decimal string.
+    pub fn serialize<S: Serializer>(v: &Decimal, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(v)
+    }
+}
+
+/// serde for optional money amounts: `null`, a missing field and an empty
+/// string are all `None`. See [`money`].
+pub(crate) mod money_opt {
+    use super::money::{parse, Raw};
+    use super::Decimal;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// An optional amount: `null` or an empty string is `None`.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>, D::Error> {
+        match Option::<Raw>::deserialize(d)? {
+            None => Ok(None),
+            Some(raw) => parse::<D::Error>(raw),
+        }
+    }
+
+    /// An optional amount as its exact decimal string, or `null`.
+    pub fn serialize<S: Serializer>(v: &Option<Decimal>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => s.collect_str(v),
+            None => s.serialize_none(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal_macros::dec;
 
     // ── Enum as_str ──────────────────────────────────────────────────────────
 
@@ -54,15 +154,15 @@ mod tests {
         }"#;
         let acc: AccountInfo = serde_json::from_str(json).unwrap();
         assert_eq!(acc.status, "ACTIVE");
-        assert_eq!(acc.equity, "100000");
-        assert_eq!(acc.buying_power, "200000");
-        assert_eq!(acc.cash, "100000");
+        assert_eq!(acc.equity, dec!(100000));
+        assert_eq!(acc.buying_power, dec!(200000));
+        assert_eq!(acc.cash, dec!(100000));
         assert_eq!(acc.daytrade_count, Some(0));
         assert_eq!(acc.pattern_day_trader, Some(false));
         assert_eq!(acc.currency, "USD");
         assert!(acc.portfolio_value.is_none());
-        // New fields default to empty string when absent
-        assert_eq!(acc.last_equity, "");
+        // Optional fields are None when absent
+        assert_eq!(acc.last_equity, None);
         assert_eq!(acc.account_number, "");
     }
 
@@ -81,15 +181,10 @@ mod tests {
             "account_number": "PA1234567"
         }"#;
         let acc: AccountInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(acc.last_equity, "124588.96");
+        assert_eq!(acc.last_equity, Some(dec!(124588.96)));
         assert_eq!(acc.account_number, "PA1234567");
-        let equity: f64 = acc.equity.parse().unwrap();
-        let last: f64 = acc.last_equity.parse().unwrap();
-        let day_pl = equity - last;
-        assert!(
-            (day_pl - 843.22).abs() < 0.01,
-            "Day P&L should be ~843.22, got {day_pl}"
-        );
+        let day_pl = acc.equity - acc.last_equity.unwrap();
+        assert_eq!(day_pl, dec!(843.22), "exact, with no float drift");
     }
 
     #[test]
@@ -137,7 +232,7 @@ mod tests {
         }"#;
         let order: Order = serde_json::from_str(json).unwrap();
         assert!(order.qty.is_none());
-        assert_eq!(order.notional.as_deref(), Some("500"));
+        assert_eq!(order.notional, Some(dec!(500)));
         assert!(order.limit_price.is_none());
         assert!(order.filled_avg_price.is_none());
     }
@@ -156,8 +251,8 @@ mod tests {
             "time_in_force": "day"
         }"#;
         let order: Order = serde_json::from_str(json).unwrap();
-        assert_eq!(order.filled_avg_price.as_deref(), Some("312.45"));
-        assert_eq!(order.filled_qty, "5");
+        assert_eq!(order.filled_avg_price, Some(dec!(312.45)));
+        assert_eq!(order.filled_qty, dec!(5));
     }
 
     #[test]
@@ -173,12 +268,12 @@ mod tests {
     fn order_request_serializes_type_field() {
         let req = OrderRequest {
             symbol: "AAPL".into(),
-            qty: Some("10".into()),
+            qty: Some(dec!(10)),
             notional: None,
             side: "buy".into(),
             order_type: "limit".into(),
             time_in_force: "day".into(),
-            limit_price: Some("185.00".into()),
+            limit_price: Some(dec!(185.00)),
             ..Default::default()
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -197,7 +292,7 @@ mod tests {
         let req = OrderRequest {
             symbol: "TSLA".into(),
             qty: None,
-            notional: Some("1000".into()),
+            notional: Some(dec!(1000)),
             side: "buy".into(),
             order_type: "market".into(),
             time_in_force: "day".into(),
@@ -535,28 +630,201 @@ mod tests {
         assert_eq!(filled.bars.len(), 1);
         assert_eq!(filled.next_page_token.as_deref(), Some("abc"));
     }
+
+    // ── money as Decimal ─────────────────────────────────────────────────────
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    struct Amounts {
+        #[serde(with = "money")]
+        required: Decimal,
+        #[serde(default, with = "money_opt")]
+        optional: Option<Decimal>,
+    }
+
+    fn amounts(json: &str) -> Result<Amounts, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    #[test]
+    fn an_amount_keeps_the_scale_alpaca_sent() {
+        let a = amounts(r#"{"required":"150.00","optional":"0.0366666667"}"#).unwrap();
+        assert_eq!(a.required.to_string(), "150.00", "trailing zeros are data");
+        assert_eq!(a.optional.unwrap().to_string(), "0.0366666667");
+    }
+
+    #[test]
+    fn an_amount_serialises_back_to_the_same_string() {
+        let a = amounts(r#"{"required":"-23140.2","optional":"262113.632"}"#).unwrap();
+        let out = serde_json::to_string(&a).unwrap();
+        assert_eq!(out, r#"{"required":"-23140.2","optional":"262113.632"}"#);
+    }
+
+    #[test]
+    fn amounts_are_exact_where_floats_are_not() {
+        let a = amounts(r#"{"required":"0.1","optional":"0.2"}"#).unwrap();
+        assert_eq!(a.required + a.optional.unwrap(), dec!(0.3));
+    }
+
+    #[test]
+    fn an_amount_may_arrive_as_a_json_number() {
+        let a = amounts(r#"{"required":150,"optional":12.5}"#).unwrap();
+        assert_eq!(a.required, dec!(150));
+        assert_eq!(a.optional, Some(dec!(12.5)));
+    }
+
+    #[test]
+    fn surrounding_whitespace_and_scientific_notation_are_accepted() {
+        let a = amounts(r#"{"required":" 42.5 ","optional":"1e-2"}"#).unwrap();
+        assert_eq!(a.required, dec!(42.5));
+        assert_eq!(a.optional, Some(dec!(0.01)));
+    }
+
+    #[test]
+    fn an_optional_amount_is_none_for_null_missing_or_empty() {
+        for json in [
+            r#"{"required":"1","optional":null}"#,
+            r#"{"required":"1"}"#,
+            r#"{"required":"1","optional":""}"#,
+            r#"{"required":"1","optional":"  "}"#,
+        ] {
+            assert_eq!(amounts(json).unwrap().optional, None, "{json}");
+        }
+    }
+
+    #[test]
+    fn an_optional_none_serialises_as_null() {
+        let a = Amounts {
+            required: dec!(1),
+            optional: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            r#"{"required":"1","optional":null}"#
+        );
+    }
+
+    #[test]
+    fn a_required_amount_that_is_empty_null_or_not_a_number_is_a_decode_error() {
+        for json in [
+            r#"{"required":""}"#,
+            r#"{"required":null}"#,
+            r#"{"required":"N/A"}"#,
+            r#"{"required":"12abc"}"#,
+            r#"{"required":true}"#,
+            r#"{}"#,
+        ] {
+            assert!(amounts(json).is_err(), "{json} must not decode");
+        }
+    }
+
+    #[test]
+    fn a_bad_optional_amount_is_an_error_not_a_silent_none() {
+        let err = amounts(r#"{"required":"1","optional":"abc"}"#).unwrap_err();
+        assert!(
+            err.to_string().contains("'abc' is not a valid amount"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_float_that_is_not_finite_is_rejected() {
+        // serde_json cannot represent NaN, but an out-of-range float fails too.
+        assert!(amounts(r#"{"required":1e400}"#).is_err());
+    }
+
+    #[test]
+    fn account_info_fails_to_decode_when_an_amount_is_garbage() {
+        let json = r#"{"status":"ACTIVE","equity":"N/A","buying_power":"1","cash":"1",
+            "long_market_value":"0","currency":"USD"}"#;
+        assert!(serde_json::from_str::<AccountInfo>(json).is_err());
+    }
+
+    #[test]
+    fn account_info_keeps_a_negative_cash_balance_exactly() {
+        let json = r#"{"status":"ACTIVE","equity":"103820.56","buying_power":"262113.632",
+            "cash":"-23140.2","long_market_value":"126960.76","currency":"USD"}"#;
+        let a: AccountInfo = serde_json::from_str(json).unwrap();
+        assert_eq!(a.cash, dec!(-23140.2));
+        assert_eq!(a.buying_power.to_string(), "262113.632");
+    }
+
+    #[test]
+    fn an_order_request_sends_every_amount_as_a_json_string() {
+        let req = OrderRequest {
+            symbol: "AAPL".into(),
+            qty: Some(dec!(0.5)),
+            side: "buy".into(),
+            order_type: "limit".into(),
+            time_in_force: "day".into(),
+            limit_price: Some(dec!(150.10)),
+            order_class: Some("bracket".into()),
+            take_profit: Some(TakeProfitLeg {
+                limit_price: dec!(160.00),
+            }),
+            stop_loss: Some(StopLossLeg {
+                stop_price: dec!(140),
+                limit_price: Some(dec!(139.50)),
+            }),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(v["qty"], "0.5");
+        assert_eq!(v["limit_price"], "150.10");
+        assert_eq!(v["take_profit"]["limit_price"], "160.00");
+        assert_eq!(v["stop_loss"]["stop_price"], "140");
+        assert_eq!(v["stop_loss"]["limit_price"], "139.50");
+        assert!(v.get("notional").is_none(), "unset amounts are omitted");
+        assert!(v.get("stop_price").is_none());
+    }
+
+    #[test]
+    fn round_cents_rounds_half_away_from_zero() {
+        assert_eq!(round_cents(dec!(1.005)), dec!(1.01));
+        assert_eq!(round_cents(dec!(-1.005)), dec!(-1.01));
+        assert_eq!(round_cents(dec!(2.674)), dec!(2.67));
+    }
+
+    #[test]
+    fn format_cents_rounds_where_decimals_own_precision_format_truncates() {
+        // The reason format_cents exists.
+        assert_eq!(format!("{:.2}", dec!(0.999)), "0.99");
+        assert_eq!(format_cents(dec!(0.999)), "1.00");
+        assert_eq!(format_cents(dec!(12.3456)), "12.35");
+        assert_eq!(format_cents(dec!(5)), "5.00");
+        assert_eq!(format_cents(dec!(-23140.2)), "-23140.20");
+    }
+
+    #[test]
+    fn format_cents_never_prints_a_negative_zero() {
+        assert_eq!(format_cents(dec!(-0.004)), "0.00");
+        assert_eq!(format_cents(dec!(0)), "0.00");
+    }
 }
 
 /// Snapshot of account balances and status from `GET /account`.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AccountInfo {
     /// Account status (e.g., `"ACTIVE"`).
     pub status: String,
-    /// Total account equity as a dollar string.
-    pub equity: String,
-    /// Account equity at the close of the previous trading day, as a dollar string.
-    /// Used to compute Day P&L.
-    #[serde(default)]
-    pub last_equity: String,
-    /// Buying power available for new orders, as a dollar string.
-    pub buying_power: String,
-    /// Cash balance, as a dollar string.
-    pub cash: String,
-    /// Total long market value of all positions, as a dollar string.
-    pub long_market_value: String,
-    /// Total short market value of all positions, as a dollar string.
-    #[serde(default)]
-    pub short_market_value: String,
+    /// Total account equity.
+    #[serde(with = "money")]
+    pub equity: Decimal,
+    /// Account equity at the close of the previous trading day, used to
+    /// compute Day P&L. `None` when the API omits it.
+    #[serde(default, with = "money_opt")]
+    pub last_equity: Option<Decimal>,
+    /// Buying power available for new orders.
+    #[serde(with = "money")]
+    pub buying_power: Decimal,
+    /// Cash balance; negative when the account is on margin.
+    #[serde(with = "money")]
+    pub cash: Decimal,
+    /// Total long market value of all positions.
+    #[serde(with = "money")]
+    pub long_market_value: Decimal,
+    /// Total short market value of all positions. `None` when the API omits it.
+    #[serde(default, with = "money_opt")]
+    pub short_market_value: Option<Decimal>,
     /// Number of day trades made in the rolling 5-business-day window.
     /// Absent from some API responses, in which case the count is unknown.
     #[serde(default)]
@@ -568,30 +836,36 @@ pub struct AccountInfo {
     /// Account currency (typically `"USD"`).
     pub currency: String,
     /// Total portfolio value; may be absent on some account types.
-    #[serde(default)]
-    pub portfolio_value: Option<String>,
+    #[serde(default, with = "money_opt")]
+    pub portfolio_value: Option<Decimal>,
     /// Unique account identifier (e.g. `"PA1234567"` for paper accounts).
     #[serde(default)]
     pub account_number: String,
 }
 
 /// A single open or closed position held in the account.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Position {
     /// Ticker symbol (e.g., `"AAPL"`).
     pub symbol: String,
     /// Number of shares held (positive = long, may be fractional).
-    pub qty: String,
-    /// Average cost basis per share, as a dollar string.
-    pub avg_entry_price: String,
-    /// Current price per share, as a dollar string.
-    pub current_price: String,
-    /// Current market value of the entire position, as a dollar string.
-    pub market_value: String,
-    /// Total unrealised profit/loss, as a dollar string.
-    pub unrealized_pl: String,
-    /// Total unrealised profit/loss percentage, as a decimal string.
-    pub unrealized_plpc: String,
+    #[serde(with = "money")]
+    pub qty: Decimal,
+    /// Average cost basis per share.
+    #[serde(with = "money")]
+    pub avg_entry_price: Decimal,
+    /// Current price per share.
+    #[serde(with = "money")]
+    pub current_price: Decimal,
+    /// Current market value of the entire position.
+    #[serde(with = "money")]
+    pub market_value: Decimal,
+    /// Total unrealised profit/loss.
+    #[serde(with = "money")]
+    pub unrealized_pl: Decimal,
+    /// Total unrealised profit/loss as a ratio (`0.20` is 20%).
+    #[serde(with = "money")]
+    pub unrealized_plpc: Decimal,
     /// Position side: `"long"` or `"short"`.
     pub side: String,
     /// Asset class (e.g., `"us_equity"`, `"crypto"`).
@@ -600,7 +874,7 @@ pub struct Position {
 }
 
 /// An order placed with the broker (open, filled, cancelled, etc.).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Order {
     /// Unique order ID assigned by Alpaca.
     pub id: String,
@@ -608,17 +882,17 @@ pub struct Order {
     pub symbol: String,
     /// Order direction: `"buy"` or `"sell"`.
     pub side: String,
-    /// Whole-share quantity. Mutually exclusive with `notional`.
-    #[serde(default)]
-    pub qty: Option<String>,
+    /// Share quantity, possibly fractional. Mutually exclusive with `notional`.
+    #[serde(default, with = "money_opt")]
+    pub qty: Option<Decimal>,
     /// Dollar notional amount. Mutually exclusive with `qty`.
-    #[serde(default)]
-    pub notional: Option<String>,
+    #[serde(default, with = "money_opt")]
+    pub notional: Option<Decimal>,
     /// Order type: `"market"`, `"limit"`, etc.
     pub order_type: String,
     /// Limit price for limit orders; absent for market orders.
-    #[serde(default)]
-    pub limit_price: Option<String>,
+    #[serde(default, with = "money_opt")]
+    pub limit_price: Option<Decimal>,
     /// Current order status (e.g., `"new"`, `"filled"`, `"canceled"`).
     pub status: String,
     /// ISO 8601 timestamp of when the order was submitted.
@@ -628,10 +902,11 @@ pub struct Order {
     #[serde(default)]
     pub filled_at: Option<String>,
     /// Number of shares filled so far.
-    pub filled_qty: String,
+    #[serde(with = "money")]
+    pub filled_qty: Decimal,
     /// Average price at which the order was filled; `None` if not yet filled.
-    #[serde(default)]
-    pub filled_avg_price: Option<String>,
+    #[serde(default, with = "money_opt")]
+    pub filled_avg_price: Option<Decimal>,
     /// Time-in-force: `"day"`, `"gtc"`, etc.
     pub time_in_force: String,
 }
@@ -694,35 +969,46 @@ impl TimeInForce {
 }
 
 /// Take-profit leg for a bracket order.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct TakeProfitLeg {
     /// Limit price at which the take-profit leg executes.
-    pub limit_price: String,
+    #[serde(serialize_with = "money::serialize")]
+    pub limit_price: Decimal,
 }
 
 /// Stop-loss leg for a bracket order.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct StopLossLeg {
     /// Stop trigger price for the stop-loss leg.
-    pub stop_price: String,
+    #[serde(serialize_with = "money::serialize")]
+    pub stop_price: Decimal,
     /// Optional limit price; when set the SL leg becomes a stop-limit order.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit_price: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub limit_price: Option<Decimal>,
 }
 
 /// Request body sent to `POST /orders`.
 ///
 /// Either `qty` or `notional` must be set; not both.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct OrderRequest {
     /// Ticker symbol to trade.
     pub symbol: String,
-    /// Whole-share quantity; omitted when using notional.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub qty: Option<String>,
+    /// Share quantity, possibly fractional; omitted when using notional.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub qty: Option<Decimal>,
     /// Dollar notional; omitted when using share quantity.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notional: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub notional: Option<Decimal>,
     /// Order direction — `"buy"` or `"sell"`.
     pub side: String,
     /// Order type — `"market"`, `"limit"`, `"stop"`, `"stop_limit"`, `"trailing_stop"`.
@@ -731,17 +1017,29 @@ pub struct OrderRequest {
     /// Time-in-force — `"day"`, `"gtc"`, etc.
     pub time_in_force: String,
     /// Required for limit and stop-limit orders; omitted otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit_price: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub limit_price: Option<Decimal>,
     /// Required for stop and stop-limit orders; omitted otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop_price: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub stop_price: Option<Decimal>,
     /// Dollar trail amount for trailing-stop orders; mutually exclusive with `trail_percent`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trail_price: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub trail_price: Option<Decimal>,
     /// Percentage trail for trailing-stop orders; mutually exclusive with `trail_price`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trail_percent: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub trail_percent: Option<Decimal>,
     /// Allow execution during extended hours (pre/after-market); only valid for limit orders.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extended_hours: Option<bool>,

@@ -108,6 +108,7 @@ pub(crate) fn handle_history_key(app: &mut App, key: KeyEvent) {
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rust_decimal_macros::dec;
 
     use crate::app::test_helpers::make_test_app;
     use crate::app::App;
@@ -129,15 +130,15 @@ mod tests {
             id: id.into(),
             symbol: symbol.into(),
             side: side.into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: Some(at.into()),
             filled_at: Some(at.into()),
-            filled_qty: "1".into(),
-            filled_avg_price: Some(price.into()),
+            filled_qty: dec!(1),
+            filled_avg_price: Some(price.parse().unwrap()),
             time_in_force: "day".into(),
         }
     }

@@ -119,21 +119,22 @@ impl HistoryState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal_macros::dec;
 
     fn order(id: &str, symbol: &str, side: &str, price: &str, at: &str) -> Order {
         Order {
             id: id.into(),
             symbol: symbol.into(),
             side: side.into(),
-            qty: Some("1".into()),
+            qty: Some(dec!(1)),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: Some(at.into()),
             filled_at: Some(at.into()),
-            filled_qty: "1".into(),
-            filled_avg_price: Some(price.into()),
+            filled_qty: dec!(1),
+            filled_avg_price: Some(price.parse().unwrap()),
             time_in_force: "day".into(),
         }
     }

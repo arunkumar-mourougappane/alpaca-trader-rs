@@ -1,4 +1,6 @@
 //! Commands sent across the sync/async boundary from the UI to the async handler task.
+use rust_decimal::Decimal;
+
 /// Commands sent from `update()` (sync) to the async command-handler task.
 ///
 /// This enum bridges the sync/async boundary for all mutation operations
@@ -15,25 +17,25 @@ pub enum Command {
         /// Execution type: `"market"`, `"limit"`, `"stop"`, `"stop_limit"`, `"trailing_stop"`.
         order_type: String,
         /// Whole-share quantity; `None` when using notional.
-        qty: Option<String>,
+        qty: Option<Decimal>,
         /// Limit price for limit and stop-limit orders; `None` otherwise.
-        limit_price: Option<String>,
+        limit_price: Option<Decimal>,
         /// Stop trigger price for stop and stop-limit orders; `None` otherwise.
-        stop_price: Option<String>,
+        stop_price: Option<Decimal>,
         /// Dollar trail amount for trailing-stop orders; `None` otherwise.
-        trail_price: Option<String>,
+        trail_price: Option<Decimal>,
         /// Percentage trail for trailing-stop orders; `None` otherwise.
-        trail_percent: Option<String>,
+        trail_percent: Option<Decimal>,
         /// Time-in-force: `"day"` or `"gtc"`.
         time_in_force: String,
         /// Allow execution during extended hours; only valid for limit/day orders.
         extended_hours: bool,
         /// Take-profit limit price for bracket orders; `None` for simple orders.
-        take_profit_price: Option<String>,
+        take_profit_price: Option<Decimal>,
         /// Stop-loss stop price for bracket orders; `None` for simple orders.
-        stop_loss_price: Option<String>,
+        stop_loss_price: Option<Decimal>,
         /// Stop-loss limit price for bracket orders (makes it a stop-limit leg); `None` for market SL.
-        stop_loss_limit_price: Option<String>,
+        stop_loss_limit_price: Option<Decimal>,
     },
     /// Cancel an open order identified by its Alpaca order ID.
     CancelOrder(String),

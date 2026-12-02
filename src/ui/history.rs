@@ -9,20 +9,17 @@ use ratatui::{
 use crate::app::App;
 use crate::history::{HistoryFilter, HistoryPrompt};
 use crate::trades::{self, Trade};
-use crate::ui::formatting::header_cell;
+use crate::ui::formatting::{format_price, header_cell, round_cents};
+use rust_decimal::Decimal;
 
-/// A quantity without trailing zeros: `10`, `0.25`, `1.5`.
-fn format_qty(qty: f64) -> String {
-    let s = format!("{qty:.4}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+/// A quantity without trailing zeros: `10`, `0.25`, `1.5`, to four places.
+fn format_qty(qty: Decimal) -> String {
+    qty.round_dp(4).normalize().to_string()
 }
 
 /// A signed dollar amount: `+$12.50`, `-$3.00`.
-fn format_pnl(pnl: f64) -> String {
-    // `-0.004` rounds to `-0.00`; show it as the zero it is.
-    let pnl = if pnl.abs() < 0.005 { 0.0 } else { pnl };
-    let sign = if pnl < 0.0 { '-' } else { '+' };
-    format!("{sign}${:.2}", pnl.abs())
+fn format_pnl(pnl: Decimal) -> String {
+    crate::ui::account::format_pl_amount(pnl)
 }
 
 /// What the filter line shows while no prompt is open.
@@ -142,9 +139,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                 c.negative_style()
             };
             let (pnl_text, pnl_style) = match t.pnl {
-                Some(p) if p.abs() >= 0.005 => (
+                Some(p) if round_cents(p).abs() >= Decimal::new(1, 2) => (
                     format_pnl(p),
-                    if p < 0.0 {
+                    if p < Decimal::ZERO {
                         c.negative_style()
                     } else {
                         c.positive_style()
@@ -158,7 +155,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                 Cell::from(t.symbol.clone()).style(c.bold_style()),
                 Cell::from(t.side.to_uppercase()).style(side_style),
                 Cell::from(format_qty(t.qty)),
-                Cell::from(format!("${:.2}", t.avg_fill)),
+                Cell::from(format_price(t.avg_fill)),
                 Cell::from(pnl_text).style(pnl_style),
             ])
         })
@@ -202,21 +199,22 @@ mod tests {
     use crate::trades::DateRange;
     use crate::types::Order;
     use crate::ui::test_helpers::render_to_string;
+    use rust_decimal_macros::dec;
 
     fn order(id: &str, symbol: &str, side: &str, qty: &str, price: &str, at: &str) -> Order {
         Order {
             id: id.into(),
             symbol: symbol.into(),
             side: side.into(),
-            qty: Some(qty.into()),
+            qty: Some(qty.parse().unwrap()),
             notional: None,
             order_type: "market".into(),
             limit_price: None,
             status: "filled".into(),
             submitted_at: Some(at.into()),
             filled_at: Some(at.into()),
-            filled_qty: qty.into(),
-            filled_avg_price: Some(price.into()),
+            filled_qty: qty.parse().unwrap(),
+            filled_avg_price: Some(price.parse().unwrap()),
             time_in_force: "day".into(),
         }
     }
@@ -242,22 +240,23 @@ mod tests {
 
     #[test]
     fn qty_drops_trailing_zeros_but_keeps_fractions() {
-        assert_eq!(format_qty(10.0), "10");
-        assert_eq!(format_qty(2.5), "2.5");
-        assert_eq!(format_qty(0.1234), "0.1234");
-        assert_eq!(format_qty(0.12345678), "0.1235");
+        assert_eq!(format_qty(dec!(10)), "10");
+        assert_eq!(format_qty(dec!(10.000)), "10");
+        assert_eq!(format_qty(dec!(2.5)), "2.5");
+        assert_eq!(format_qty(dec!(0.1234)), "0.1234");
+        assert_eq!(format_qty(dec!(0.12345678)), "0.1235");
     }
 
     #[test]
     fn pnl_is_signed_with_a_dollar_sign() {
-        assert_eq!(format_pnl(12.5), "+$12.50");
-        assert_eq!(format_pnl(-3.0), "-$3.00");
-        assert_eq!(format_pnl(0.0), "+$0.00");
+        assert_eq!(format_pnl(dec!(12.5)), "+$12.50");
+        assert_eq!(format_pnl(dec!(-3)), "-$3.00");
+        assert_eq!(format_pnl(dec!(0)), "+$0.00");
     }
 
     #[test]
     fn pnl_that_rounds_to_zero_has_no_minus_sign() {
-        assert_eq!(format_pnl(-0.004), "+$0.00");
+        assert_eq!(format_pnl(dec!(-0.004)), "+$0.00");
     }
 
     // ── states ───────────────────────────────────────────────────────────────

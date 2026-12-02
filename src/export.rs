@@ -25,21 +25,24 @@ fn csv_field(field: &str) -> String {
 
 /// Render `positions` as CSV, every row carrying the same `timestamp`.
 ///
-/// Amounts are written exactly as Alpaca returned them (decimal strings), so
-/// nothing is lost to floating point.
+/// Amounts are written exactly as Alpaca returned them: a [`Decimal`] keeps
+/// the scale it was parsed with, so `"150.00"` stays `150.00` and nothing is
+/// lost to floating point.
+///
+/// [`Decimal`]: rust_decimal::Decimal
 pub fn positions_csv(positions: &[Position], timestamp: &str) -> String {
     let mut out = String::from(CSV_HEADER);
     out.push('\n');
     for p in positions {
         let row = [
-            timestamp,
-            &p.symbol,
-            &p.qty,
-            &p.market_value,
-            &p.avg_entry_price,
-            &p.unrealized_pl,
-            &p.unrealized_plpc,
-            &p.current_price,
+            timestamp.to_string(),
+            p.symbol.clone(),
+            p.qty.to_string(),
+            p.market_value.to_string(),
+            p.avg_entry_price.to_string(),
+            p.unrealized_pl.to_string(),
+            p.unrealized_plpc.to_string(),
+            p.current_price.to_string(),
         ];
         let row: Vec<String> = row.iter().map(|f| csv_field(f)).collect();
         out.push_str(&row.join(","));
@@ -65,7 +68,7 @@ pub fn trades_csv(trades: &[&Trade]) -> String {
             t.side.clone(),
             t.qty.to_string(),
             t.avg_fill.to_string(),
-            t.pnl.map(|p| format!("{p:.2}")).unwrap_or_default(),
+            t.pnl.map(crate::types::format_cents).unwrap_or_default(),
         ];
         let row: Vec<String> = row.iter().map(|f| csv_field(f)).collect();
         out.push_str(&row.join(","));
@@ -204,16 +207,17 @@ pub fn display_path(path: &Path, home: Option<&Path>) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use rust_decimal_macros::dec;
 
     fn position(symbol: &str) -> Position {
         Position {
             symbol: symbol.into(),
-            qty: "10".into(),
-            avg_entry_price: "150.00".into(),
-            current_price: "155.50".into(),
-            market_value: "1555.00".into(),
-            unrealized_pl: "55.00".into(),
-            unrealized_plpc: "0.0366666667".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(150.00),
+            current_price: dec!(155.50),
+            market_value: dec!(1555.00),
+            unrealized_pl: dec!(55.00),
+            unrealized_plpc: dec!(0.0366666667),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }
@@ -429,22 +433,22 @@ mod tests {
     }
     // ── trade history ────────────────────────────────────────────────────────
 
-    fn trade(symbol: &str, side: &str, pnl: Option<f64>) -> Trade {
+    fn trade(symbol: &str, side: &str, pnl: Option<rust_decimal::Decimal>) -> Trade {
         let at = chrono::Utc.with_ymd_and_hms(2026, 3, 2, 15, 0, 0).unwrap();
         Trade {
             filled_at: at,
             date: at.date_naive(),
             symbol: symbol.into(),
             side: side.into(),
-            qty: 10.0,
-            avg_fill: 150.25,
+            qty: dec!(10),
+            avg_fill: dec!(150.25),
             pnl,
         }
     }
 
     #[test]
     fn trades_csv_has_the_documented_header_and_rounds_pnl_to_cents() {
-        let t = trade("AAPL", "sell", Some(12.3456));
+        let t = trade("AAPL", "sell", Some(dec!(12.3456)));
         let csv = trades_csv(&[&t]);
         let mut lines = csv.lines();
         assert_eq!(
@@ -458,7 +462,7 @@ mod tests {
     #[test]
     fn trades_csv_leaves_pnl_empty_for_opening_trades_and_keeps_losses_signed() {
         let open = trade("AAPL", "buy", None);
-        let loss = trade("TSLA", "sell", Some(-4.5));
+        let loss = trade("TSLA", "sell", Some(dec!(-4.5)));
         let csv = trades_csv(&[&open, &loss]);
         let rows: Vec<&str> = csv.lines().skip(1).collect();
         assert_eq!(rows[0], "2026-03-02,AAPL,buy,10,150.25,");
@@ -493,7 +497,7 @@ mod tests {
     fn export_trades_writes_a_file_next_to_the_snapshots() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("nested");
-        let t = trade("AAPL", "sell", Some(5.0));
+        let t = trade("AAPL", "sell", Some(dec!(5.0)));
         let path = export_trades(&cfg_in(&dir), &[&t], noon()).unwrap();
         assert_eq!(path, dir.join("trades_2026-11-30_09-05-07.csv"));
         let written = std::fs::read_to_string(&path).unwrap();
@@ -522,5 +526,53 @@ mod tests {
         std::fs::write(&blocker, "x").unwrap();
         let t = trade("AAPL", "buy", None);
         assert!(export_trades(&cfg_in(&blocker.join("sub")), &[&t], noon()).is_err());
+    }
+
+    // ── exactness from the wire ──────────────────────────────────────────────
+
+    #[test]
+    fn the_csv_writes_amounts_exactly_as_alpaca_returned_them() {
+        // Straight from a JSON response: scale, trailing zeros and precision
+        // must survive the trip through Decimal and into the file.
+        let json = r#"{"symbol":"AAPL","qty":"5.50","avg_entry_price":"100.0",
+            "current_price":"120.000","market_value":"660.00","unrealized_pl":"110.0000",
+            "unrealized_plpc":"0.2000","side":"long","asset_class":"us_equity"}"#;
+        let p: Position = serde_json::from_str(json).unwrap();
+        let csv = positions_csv(&[p], "T");
+        assert_eq!(
+            csv.lines().nth(1),
+            Some("T,AAPL,5.50,660.00,100.0,110.0000,0.2000,120.000")
+        );
+    }
+
+    #[test]
+    fn a_whole_number_amount_is_not_given_a_decimal_point() {
+        let json = r#"{"symbol":"AAPL","qty":"10","avg_entry_price":"100","current_price":"100",
+            "market_value":"1000","unrealized_pl":"0","unrealized_plpc":"0","side":"long"}"#;
+        let p: Position = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            positions_csv(&[p], "T").lines().nth(1),
+            Some("T,AAPL,10,1000,100,0,0,100")
+        );
+    }
+
+    #[test]
+    fn trade_amounts_keep_their_exact_precision_in_the_csv() {
+        let mut t = trade("AAPL", "buy", None);
+        t.qty = dec!(0.123456789);
+        t.avg_fill = dec!(1234.5600);
+        assert_eq!(
+            trades_csv(&[&t]).lines().nth(1),
+            Some("2026-03-02,AAPL,buy,0.123456789,1234.5600,")
+        );
+    }
+
+    #[test]
+    fn trade_pnl_in_the_csv_rounds_to_cents_not_truncates() {
+        let t = trade("AAPL", "sell", Some(dec!(0.999)));
+        assert_eq!(
+            trades_csv(&[&t]).lines().nth(1),
+            Some("2026-03-02,AAPL,sell,10,150.25,1.00")
+        );
     }
 }

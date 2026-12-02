@@ -90,15 +90,13 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
         } => {
             if client.is_dry_run() {
                 let price_display = limit_price
-                    .as_deref()
                     .map(|p| format!(" @ limit ${p}"))
                     .unwrap_or_default();
-                let qty_display = qty.as_deref().unwrap_or("?");
-                let bracket_display = if take_profit_price.is_some() {
+                let qty_display = qty.map_or_else(|| "?".to_string(), |q| q.to_string());
+                let bracket_display = if let Some(tp) = take_profit_price {
                     format!(
-                        " [bracket TP:{} SL:{}]",
-                        take_profit_price.as_deref().unwrap_or(""),
-                        stop_loss_price.as_deref().unwrap_or("")
+                        " [bracket TP:{tp} SL:{}]",
+                        stop_loss_price.map(|p| p.to_string()).unwrap_or_default()
                     )
                 } else {
                     String::new()
@@ -114,22 +112,19 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
                 "gtc" => TimeInForce::Gtc,
                 _ => TimeInForce::Day,
             };
-            let (order_class, take_profit, stop_loss) = if let (Some(tp), Some(sl)) =
-                (take_profit_price.as_deref(), stop_loss_price.as_deref())
-            {
-                (
-                    Some("bracket".into()),
-                    Some(TakeProfitLeg {
-                        limit_price: tp.into(),
-                    }),
-                    Some(StopLossLeg {
-                        stop_price: sl.into(),
-                        limit_price: stop_loss_limit_price.filter(|s| !s.is_empty()),
-                    }),
-                )
-            } else {
-                (None, None, None)
-            };
+            let (order_class, take_profit, stop_loss) =
+                if let (Some(tp), Some(sl)) = (take_profit_price, stop_loss_price) {
+                    (
+                        Some("bracket".into()),
+                        Some(TakeProfitLeg { limit_price: tp }),
+                        Some(StopLossLeg {
+                            stop_price: sl,
+                            limit_price: stop_loss_limit_price,
+                        }),
+                    )
+                } else {
+                    (None, None, None)
+                };
             let req = OrderRequest {
                 symbol: symbol.clone(),
                 qty,
@@ -351,6 +346,7 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
 mod tests {
     use super::*;
     use crate::config::{AlpacaConfig, AlpacaEnv};
+    use rust_decimal_macros::dec;
     use serde_json::json;
     use std::sync::Arc;
     use tokio::sync::{mpsc, Notify};
@@ -425,8 +421,8 @@ mod tests {
                 symbol: "AAPL".into(),
                 side: "buy".into(),
                 order_type: "limit".into(),
-                qty: Some("10".into()),
-                limit_price: Some("185.00".into()),
+                qty: Some(dec!(10)),
+                limit_price: Some(dec!(185.00)),
                 stop_price: None,
                 trail_price: None,
                 trail_percent: None,
@@ -469,7 +465,7 @@ mod tests {
                 symbol: "AAPL".into(),
                 side: "buy".into(),
                 order_type: "market".into(),
-                qty: Some("5".into()),
+                qty: Some(dec!(5)),
                 limit_price: None,
                 stop_price: None,
                 trail_price: None,
@@ -685,8 +681,8 @@ mod tests {
                 symbol: "AAPL".into(),
                 side: "buy".into(),
                 order_type: "limit".into(),
-                qty: Some("10".into()),
-                limit_price: Some("185.00".into()),
+                qty: Some(dec!(10)),
+                limit_price: Some(dec!(185.00)),
                 stop_price: None,
                 trail_price: None,
                 trail_percent: None,
@@ -743,16 +739,16 @@ mod tests {
                 symbol: "AAPL".into(),
                 side: "buy".into(),
                 order_type: "market".into(),
-                qty: Some("10".into()),
+                qty: Some(dec!(10)),
                 limit_price: None,
                 stop_price: None,
                 trail_price: None,
                 trail_percent: None,
                 time_in_force: "day".into(),
                 extended_hours: false,
-                take_profit_price: Some("195.00".into()),
-                stop_loss_price: Some("170.00".into()),
-                stop_loss_limit_price: Some("169.00".into()),
+                take_profit_price: Some(dec!(195.00)),
+                stop_loss_price: Some(dec!(170.00)),
+                stop_loss_limit_price: Some(dec!(169.00)),
             },
             &tx,
             &client,
@@ -788,15 +784,15 @@ mod tests {
                 symbol: "AAPL".into(),
                 side: "buy".into(),
                 order_type: "market".into(),
-                qty: Some("10".into()),
+                qty: Some(dec!(10)),
                 limit_price: None,
                 stop_price: None,
                 trail_price: None,
                 trail_percent: None,
                 time_in_force: "day".into(),
                 extended_hours: false,
-                take_profit_price: Some("195.00".into()),
-                stop_loss_price: Some("170.00".into()),
+                take_profit_price: Some(dec!(195.00)),
+                stop_loss_price: Some(dec!(170.00)),
                 stop_loss_limit_price: None,
             },
             &tx,
@@ -827,15 +823,15 @@ mod tests {
                 symbol: "AAPL".into(),
                 side: "buy".into(),
                 order_type: "market".into(),
-                qty: Some("10".into()),
+                qty: Some(dec!(10)),
                 limit_price: None,
                 stop_price: None,
                 trail_price: None,
                 trail_percent: None,
                 time_in_force: "day".into(),
                 extended_hours: false,
-                take_profit_price: Some("195.00".into()),
-                stop_loss_price: Some("170.00".into()),
+                take_profit_price: Some(dec!(195.00)),
+                stop_loss_price: Some(dec!(170.00)),
                 stop_loss_limit_price: None,
             },
             &tx,
@@ -899,7 +895,7 @@ mod tests {
                 symbol: "TSLA".into(),
                 side: "sell".into(),
                 order_type: "market".into(),
-                qty: Some("5".into()),
+                qty: Some(dec!(5)),
                 limit_price: None,
                 stop_price: None,
                 trail_price: None,

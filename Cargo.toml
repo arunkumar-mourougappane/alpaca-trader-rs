@@ -66,6 +66,9 @@ thiserror         = "2"
 chrono            = { version = "0.4",  features = ["serde"] }
 futures           = "0.3"
 tokio-util        = { version = "0.7",  features = ["rt"] }
+# Exact money amounts and typed IDs
+rust_decimal      = { version = "1", features = ["serde"] }
+uuid              = { version = "1", features = ["serde", "v5"] }
 
 # App (terminal UI): only built with the default `tui` feature
 ratatui    = { version = "0.30", optional = true }
@@ -100,6 +103,7 @@ wiremock   = "0.6"
 tokio-test = "0.4"
 temp-env   = "0.3"
 tempfile   = "3"
+rust_decimal_macros = "1"
 
 [profile.release]
 opt-level     = 3

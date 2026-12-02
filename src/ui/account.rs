@@ -9,8 +9,9 @@ use ratatui::{
 use crate::app::App;
 use crate::types::Position;
 use crate::ui::charts;
-use crate::ui::formatting::format_dollar;
+use crate::ui::formatting::{format_dollar, round_cents};
 use crate::ui::theme::ThemeColors;
+use rust_decimal::Decimal;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     let chunks = Layout::default()
@@ -30,13 +31,16 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, area);
 
     if let Some(acc) = &app.account {
-        let buying_power = format!("${}", format_dollar(&acc.buying_power));
-        let cash = format!("${}", format_dollar(&acc.cash));
-        let long_val = format!("${}", format_dollar(&acc.long_market_value));
-        let short_val = format!("${}", format_dollar(&acc.short_market_value));
+        let buying_power = format!("${}", format_dollar(acc.buying_power));
+        let cash = format!("${}", format_dollar(acc.cash));
+        let long_val = format!("${}", format_dollar(acc.long_market_value));
+        // Absent from some account types: say so instead of showing $0.00.
+        let short_val = acc
+            .short_market_value
+            .map_or_else(|| "—".to_string(), |v| format!("${}", format_dollar(v)));
 
         // Day P&L
-        let day_pl_str = match compute_day_pl(&acc.equity, &acc.last_equity) {
+        let day_pl_str = match compute_day_pl(acc.equity, acc.last_equity) {
             Some((pl, pct)) => format_day_pl(pl, pct),
             None => "—".into(),
         };
@@ -77,7 +81,7 @@ fn render_summary(frame: &mut Frame, area: Rect, app: &App) {
         let lines = vec![
             Line::from(vec![
                 label_t("  Portfolio Value  ", &c),
-                value(acc.equity.as_str()),
+                value(&format!("${}", format_dollar(acc.equity))),
                 spacer(),
                 label_t("  Day P&L    ", &c),
                 Span::styled(day_pl_str, day_pl_style),
@@ -308,40 +312,41 @@ fn index_to_time(idx: usize, n: usize) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
-/// Compute Day P&L from equity and last_equity strings.
-/// Returns `None` if either string is non-numeric or last_equity is zero.
-pub fn compute_day_pl(equity: &str, last_equity: &str) -> Option<(f64, f64)> {
-    let eq = equity.parse::<f64>().ok()?;
-    let last = last_equity.parse::<f64>().ok()?;
-    if last == 0.0 {
-        return None;
-    }
-    let pl = eq - last;
-    let pct = pl / last * 100.0;
+/// Compute Day P&L from the current and previous-close equity, as dollars and
+/// percent.
+///
+/// Returns `None` when the previous close is unknown or zero.
+pub fn compute_day_pl(equity: Decimal, last_equity: Option<Decimal>) -> Option<(Decimal, Decimal)> {
+    let last = last_equity.filter(|l| !l.is_zero())?;
+    let pl = equity - last;
+    let pct = pl / last * Decimal::ONE_HUNDRED;
     Some((pl, pct))
 }
 
 /// Compute total Open P&L as the sum of `unrealized_pl` across all positions.
-pub fn compute_open_pl(positions: &[Position]) -> f64 {
-    positions
-        .iter()
-        .filter_map(|p| p.unrealized_pl.parse::<f64>().ok())
-        .sum()
+pub fn compute_open_pl(positions: &[Position]) -> Decimal {
+    positions.iter().map(|p| p.unrealized_pl).sum()
 }
 
 /// Format a P&L dollar amount with sign prefix: `"+$843.22"` or `"-$843.22"`.
-pub fn format_pl_amount(pl: f64) -> String {
-    if pl >= 0.0 {
-        format!("+${:.2}", pl)
+pub fn format_pl_amount(pl: Decimal) -> String {
+    let c = round_cents(pl);
+    if c.is_sign_negative() && !c.is_zero() {
+        format!("-${:.2}", c.abs())
     } else {
-        format!("-${:.2}", pl.abs())
+        format!("+${:.2}", c.abs())
     }
 }
 
 /// Format Day P&L with both dollar and percentage: `"+$843.22 (+0.68%)"`.
-fn format_day_pl(pl: f64, pct: f64) -> String {
-    let sign = if pl >= 0.0 { "+" } else { "-" };
-    format!("{}${:.2} ({}{:.2}%)", sign, pl.abs(), sign, pct.abs())
+fn format_day_pl(pl: Decimal, pct: Decimal) -> String {
+    let (pl, pct) = (round_cents(pl), round_cents(pct));
+    let sign = if pl.is_sign_negative() && !pl.is_zero() {
+        "-"
+    } else {
+        "+"
+    };
+    format!("{sign}${:.2} ({sign}{:.2}%)", pl.abs(), pct.abs())
 }
 
 /// Format a day-trade count as `"X / 3"`, or `"N/A"` when the API omitted it.
@@ -371,16 +376,17 @@ fn spacer() -> Span<'static> {
 mod tests {
     use super::*;
     use crate::types::Position;
+    use rust_decimal_macros::dec;
 
-    fn make_position(unrealized_pl: &str) -> Position {
+    fn make_position(unrealized_pl: Decimal) -> Position {
         Position {
             symbol: "AAPL".into(),
-            qty: "10".into(),
-            avg_entry_price: "100.00".into(),
-            current_price: "110.00".into(),
-            market_value: "1100.00".into(),
-            unrealized_pl: unrealized_pl.into(),
-            unrealized_plpc: "0.1".into(),
+            qty: dec!(10),
+            avg_entry_price: dec!(100.00),
+            current_price: dec!(110.00),
+            market_value: dec!(1100.00),
+            unrealized_pl,
+            unrealized_plpc: dec!(0.1),
             side: "long".into(),
             asset_class: "us_equity".into(),
         }
@@ -390,47 +396,34 @@ mod tests {
 
     #[test]
     fn format_pl_positive() {
-        assert_eq!(format_pl_amount(843.22), "+$843.22");
+        assert_eq!(format_pl_amount(dec!(843.22)), "+$843.22");
     }
 
     #[test]
     fn format_pl_negative() {
-        assert_eq!(format_pl_amount(-123.45), "-$123.45");
+        assert_eq!(format_pl_amount(dec!(-123.45)), "-$123.45");
     }
 
     #[test]
     fn format_pl_zero() {
-        assert_eq!(format_pl_amount(0.0), "+$0.00");
+        assert_eq!(format_pl_amount(dec!(0)), "+$0.00");
+    }
+
+    #[test]
+    fn format_pl_that_rounds_to_zero_has_no_minus_sign() {
+        assert_eq!(format_pl_amount(dec!(-0.004)), "+$0.00");
     }
 
     // ── format_day_pl ─────────────────────────────────────────────────────────
 
     #[test]
     fn format_day_pl_positive() {
-        assert_eq!(format_day_pl(843.22, 0.68), "+$843.22 (+0.68%)");
+        assert_eq!(format_day_pl(dec!(843.22), dec!(0.68)), "+$843.22 (+0.68%)");
     }
 
     #[test]
     fn format_day_pl_negative() {
-        assert_eq!(format_day_pl(-500.0, -1.0), "-$500.00 (-1.00%)");
-    }
-
-    // ── format_dollar (from crate::ui::formatting) ────────────────────────────
-
-    #[test]
-    fn format_dollars_valid_float() {
-        assert_eq!(crate::ui::formatting::format_dollar("1000.5"), "1000.50");
-        assert_eq!(crate::ui::formatting::format_dollar("0"), "0.00");
-        assert_eq!(
-            crate::ui::formatting::format_dollar("125432.18"),
-            "125432.18"
-        );
-    }
-
-    #[test]
-    fn format_dollars_non_numeric_passthrough() {
-        assert_eq!(crate::ui::formatting::format_dollar("N/A"), "N/A");
-        assert_eq!(crate::ui::formatting::format_dollar(""), "");
+        assert_eq!(format_day_pl(dec!(-500), dec!(-1)), "-$500.00 (-1.00%)");
     }
 
     // ── span helpers ──────────────────────────────────────────────────────────
@@ -458,27 +451,26 @@ mod tests {
 
     #[test]
     fn compute_day_pl_positive() {
-        let (pl, pct) = compute_day_pl("125432.18", "124588.96").unwrap();
-        assert!((pl - 843.22).abs() < 0.01, "pl={pl}");
-        assert!((pct - 0.6767).abs() < 0.01, "pct={pct}");
+        let (pl, pct) = compute_day_pl(dec!(125432.18), Some(dec!(124588.96))).unwrap();
+        assert_eq!(pl, dec!(843.22));
+        assert_eq!(round_cents(pct), dec!(0.68));
     }
 
     #[test]
     fn compute_day_pl_negative() {
-        let (pl, pct) = compute_day_pl("99000.00", "100000.00").unwrap();
-        assert!((pl - (-1000.0)).abs() < 0.01);
-        assert!((pct - (-1.0)).abs() < 0.01);
+        let (pl, pct) = compute_day_pl(dec!(99000.00), Some(dec!(100000.00))).unwrap();
+        assert_eq!(pl, dec!(-1000));
+        assert_eq!(pct, dec!(-1));
     }
 
     #[test]
     fn compute_day_pl_zero_last_equity_returns_none() {
-        assert!(compute_day_pl("100000.00", "0").is_none());
+        assert!(compute_day_pl(dec!(100000.00), Some(dec!(0))).is_none());
     }
 
     #[test]
-    fn compute_day_pl_unparseable_returns_none() {
-        assert!(compute_day_pl("N/A", "100000").is_none());
-        assert!(compute_day_pl("100000", "N/A").is_none());
+    fn compute_day_pl_without_a_previous_close_returns_none() {
+        assert!(compute_day_pl(dec!(100000), None).is_none());
     }
 
     // ── compute_open_pl ───────────────────────────────────────────────────────
@@ -486,24 +478,23 @@ mod tests {
     #[test]
     fn compute_open_pl_sums_all_positions() {
         let positions = vec![
-            make_position("500.00"),
-            make_position("704.50"),
-            make_position("-200.00"),
+            make_position(dec!(500.00)),
+            make_position(dec!(704.50)),
+            make_position(dec!(-200.00)),
         ];
-        let result = compute_open_pl(&positions);
-        assert!((result - 1004.50).abs() < 0.01, "result={result}");
+        assert_eq!(compute_open_pl(&positions), dec!(1004.50));
     }
 
     #[test]
     fn compute_open_pl_empty_is_zero() {
-        assert_eq!(compute_open_pl(&[]), 0.0);
+        assert_eq!(compute_open_pl(&[]), dec!(0));
     }
 
     #[test]
-    fn compute_open_pl_skips_unparseable() {
-        let positions = vec![make_position("100.00"), make_position("N/A")];
-        let result = compute_open_pl(&positions);
-        assert!((result - 100.0).abs() < 0.01);
+    fn open_pl_is_exact_where_floats_drift() {
+        // 0.1 + 0.2 is 0.30000000000000004 as an f64.
+        let positions = vec![make_position(dec!(0.1)), make_position(dec!(0.2))];
+        assert_eq!(compute_open_pl(&positions), dec!(0.3));
     }
 
     // ── render_equity_chart ───────────────────────────────────────────────────
@@ -1066,7 +1057,7 @@ mod tests {
     #[test]
     fn render_summary_shows_short_market_value() {
         let acc = crate::types::AccountInfo {
-            short_market_value: "5000.00".into(),
+            short_market_value: Some(dec!(5000.00)),
             ..Default::default()
         };
         let output = render_summary_to_string(acc);
