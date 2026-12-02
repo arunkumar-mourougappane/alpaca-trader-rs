@@ -1,0 +1,17 @@
+{
+  "id": "5f1d1f8e-2b6c-44d2-9b3a-7a6c1c4f3b21",
+  "created_at": "2021-03-16T18:38:01.942282Z",
+  "submitted_at": "2021-03-16T18:38:01.937734Z",
+  "filled_at": null,
+  "symbol": "SPY",
+  "notional": "500",
+  "qty": null,
+  "filled_qty": "0",
+  "filled_avg_price": null,
+  "order_type": "market",
+  "type": "market",
+  "side": "buy",
+  "time_in_force": "day",
+  "limit_price": null,
+  "status": "accepted"
+}

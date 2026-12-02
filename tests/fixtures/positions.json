@@ -1,0 +1,42 @@
+[
+  {
+    "asset_id": "b0b6dd9d-8b9b-48a9-ba46-b9d54906e415",
+    "symbol": "AAPL",
+    "exchange": "NASDAQ",
+    "asset_class": "us_equity",
+    "avg_entry_price": "100.0",
+    "qty": "5",
+    "qty_available": "4",
+    "side": "long",
+    "market_value": "600.0",
+    "cost_basis": "500.0",
+    "unrealized_pl": "100.0",
+    "unrealized_plpc": "0.20",
+    "unrealized_intraday_pl": "10.0",
+    "unrealized_intraday_plpc": "0.0084",
+    "current_price": "120.0",
+    "lastday_price": "119.0",
+    "change_today": "0.0084",
+    "asset_marginable": true
+  },
+  {
+    "asset_id": "f30d734c-2806-4d0d-b145-f9fade61432b",
+    "symbol": "TSLA",
+    "exchange": "NASDAQ",
+    "asset_class": "us_equity",
+    "avg_entry_price": "250.125",
+    "qty": "-2.5",
+    "qty_available": "-2.5",
+    "side": "short",
+    "market_value": "-612.5",
+    "cost_basis": "-625.3125",
+    "unrealized_pl": "12.8125",
+    "unrealized_plpc": "0.0204899",
+    "unrealized_intraday_pl": "-3.0",
+    "unrealized_intraday_plpc": "-0.0049",
+    "current_price": "245.0",
+    "lastday_price": "244.2",
+    "change_today": "0.0033",
+    "asset_marginable": true
+  }
+]

@@ -399,10 +399,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                     .as_ref()
                     .map(|w| w.assets.iter().any(|a| a.symbol == symbol))
                     .unwrap_or(false);
-                let wl_info = app
-                    .watchlist
-                    .as_ref()
-                    .map(|wl| (wl.id, in_watchlist));
+                let wl_info = app.watchlist.as_ref().map(|wl| (wl.id, in_watchlist));
                 if let Some((wl_id, remove)) = wl_info {
                     let (cmd, msg) = if remove {
                         (
@@ -720,10 +717,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                     .as_ref()
                     .map(|w| w.assets.iter().any(|a| a.symbol == symbol))
                     .unwrap_or(false);
-                let wl_info = app
-                    .watchlist
-                    .as_ref()
-                    .map(|wl| (wl.id, in_watchlist));
+                let wl_info = app.watchlist.as_ref().map(|wl| (wl.id, in_watchlist));
                 if let Some((wl_id, remove)) = wl_info {
                     let (cmd, msg) = if remove {
                         (

@@ -370,7 +370,7 @@ impl DataFeed {
 /// Construct via [`AlpacaConfig::from_env`]; the individual fields are
 /// exposed so downstream code can read the resolved values without
 /// re-parsing the environment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AlpacaConfig {
     /// REST base URL including `/v2`, without a trailing slash.
     ///

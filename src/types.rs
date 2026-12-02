@@ -1080,7 +1080,7 @@ pub struct Order {
 }
 
 /// Direction of an order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Copy, Eq)]
 pub enum OrderSide {
     /// Buy (long) order.
     Buy,
@@ -1099,7 +1099,7 @@ impl OrderSide {
 }
 
 /// Execution type of an order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Copy, Eq)]
 pub enum OrderType {
     /// Execute immediately at the best available price.
     Market,
@@ -1118,7 +1118,7 @@ impl OrderType {
 }
 
 /// How long an order remains active before it is automatically cancelled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeInForce {
     /// Active only for the current trading day.
     Day,
@@ -1223,7 +1223,7 @@ pub struct OrderRequest {
 }
 
 /// Current market clock from `GET /clock`.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct MarketClock {
     /// `true` if the primary US equity market is currently open.
     pub is_open: bool,
@@ -1328,7 +1328,7 @@ impl MarketClock {
 }
 
 /// Latest NBBO quote for a symbol from the market data stream.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Quote {
     /// Ticker symbol this quote is for.
     pub symbol: String,
@@ -1351,7 +1351,7 @@ pub struct Quote {
 /// For the full asset list use [`Watchlist`] via [`AlpacaClient::get_watchlist`].
 ///
 /// [`AlpacaClient::get_watchlist`]: crate::client::AlpacaClient::get_watchlist
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WatchlistSummary {
     /// Unique watchlist identifier.
     pub id: WatchlistId,
@@ -1360,7 +1360,7 @@ pub struct WatchlistSummary {
 }
 
 /// Full watchlist including its constituent assets.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Watchlist {
     /// Unique watchlist identifier.
     pub id: WatchlistId,
@@ -1373,7 +1373,7 @@ pub struct Watchlist {
 }
 
 /// An individual asset returned inside a [`Watchlist`] or from `GET /assets`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Asset {
     /// Unique asset identifier.
     pub id: AssetId,
@@ -1398,7 +1398,7 @@ pub struct Asset {
 }
 
 /// A single OHLCV bar returned inside a [`Snapshot`].
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SnapshotBar {
     /// Opening price for this bar.
     #[serde(default)]
@@ -1418,7 +1418,7 @@ pub struct SnapshotBar {
 /// A single 1-minute OHLCV bar from `GET /v2/stocks/{symbol}/bars`.
 ///
 /// Only the close price is stored for use in the intraday sparkline.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MinuteBar {
     /// Closing price for this 1-minute bar.
     pub c: f64,
@@ -1437,7 +1437,7 @@ where
 }
 
 /// Response wrapper for `GET /v2/stocks/{symbol}/bars`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BarsResponse {
     /// Ordered list of 1-minute bars for the requested symbol and date range.
     ///
@@ -1450,7 +1450,7 @@ pub struct BarsResponse {
 }
 
 /// One news article from `GET /v1beta1/news`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewsArticle {
     /// Article headline.
     pub headline: String,
@@ -1465,7 +1465,7 @@ pub struct NewsArticle {
 }
 
 /// Response wrapper for `GET /v1beta1/news`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewsResponse {
     /// Articles, newest first; empty when the API sends `null` or omits it.
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -1473,7 +1473,7 @@ pub struct NewsResponse {
 }
 
 /// One full OHLCV bar returned by the historical bars endpoint.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoricalBar {
     /// RFC-3339 timestamp for the start of the bar.
     #[serde(rename = "t")]
@@ -1502,7 +1502,7 @@ pub struct HistoricalBar {
 }
 
 /// Paginated response wrapper for `GET /v2/stocks/{symbol}/bars`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoricalBarsResponse {
     /// Bars for this page, in chronological order.
     ///
@@ -1515,14 +1515,14 @@ pub struct HistoricalBarsResponse {
 }
 
 /// Latest trade returned inside a [`Snapshot`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotTrade {
     /// Price of the most recent trade.
     pub p: f64,
 }
 
 /// Latest quote returned inside a [`Snapshot`].
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SnapshotQuote {
     /// Best ask price, if available.
     #[serde(default)]
@@ -1536,7 +1536,7 @@ pub struct SnapshotQuote {
 ///
 /// Contains the latest trade/quote (for current price), today's daily bar
 /// (for volume), and the previous day's bar (for computing Change%).
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Snapshot {
     /// Most recent trade.  Present in all snapshot responses; used as the
     /// price source when no real-time WebSocket quote is available.
@@ -1558,7 +1558,7 @@ pub struct Snapshot {
 ///
 /// The `equity` array contains one value per time bucket; entries are `null`
 /// when the market was closed during that interval.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PortfolioHistory {
     /// Dollar equity values per time bucket; `None` means market was closed.
     /// Empty when the API sends `null` or omits it.

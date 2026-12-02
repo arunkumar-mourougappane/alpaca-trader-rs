@@ -1,0 +1,8 @@
+{
+  "bars": [
+    {"t": "2021-05-11T13:30:00Z", "o": 124.5, "h": 124.9, "l": 124.4, "c": 124.8, "v": 120345, "n": 812, "vw": 124.62},
+    {"t": "2021-05-11T13:31:00Z", "o": 124.8, "h": 125.0, "l": 124.7, "c": 124.95, "v": 98765, "n": 640, "vw": 124.85}
+  ],
+  "symbol": "AAPL",
+  "next_page_token": "QUFQTHxNfDIwMjEtMDUtMTFUMTM6MzE6MDAuMDAwMDAwMDAwWg=="
+}
