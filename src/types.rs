@@ -459,6 +459,44 @@ mod tests {
         assert!(map["TSLA"].latest_trade.is_none());
         assert!(map["TSLA"].daily_bar.is_none());
     }
+
+    // ── bars: null ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn bars_response_accepts_null_missing_empty_and_filled() {
+        let null: BarsResponse = serde_json::from_str(r#"{"bars":null,"symbol":"AAPL"}"#).unwrap();
+        assert!(null.bars.is_empty());
+        let missing: BarsResponse = serde_json::from_str(r#"{"symbol":"AAPL"}"#).unwrap();
+        assert!(missing.bars.is_empty());
+        let empty: BarsResponse = serde_json::from_str(r#"{"bars":[]}"#).unwrap();
+        assert!(empty.bars.is_empty());
+        let filled: BarsResponse =
+            serde_json::from_str(r#"{"bars":[{"c":1.5},{"c":2.5}]}"#).unwrap();
+        assert_eq!(filled.bars.len(), 2);
+        assert_eq!(filled.bars[1].c, 2.5);
+    }
+
+    #[test]
+    fn bars_response_still_rejects_a_wrong_type() {
+        assert!(serde_json::from_str::<BarsResponse>(r#"{"bars":"none"}"#).is_err());
+        assert!(serde_json::from_str::<BarsResponse>(r#"{"bars":[{"c":"x"}]}"#).is_err());
+    }
+
+    #[test]
+    fn historical_bars_response_accepts_null_missing_and_filled() {
+        let null: HistoricalBarsResponse =
+            serde_json::from_str(r#"{"bars":null,"next_page_token":null}"#).unwrap();
+        assert!(null.bars.is_empty());
+        assert_eq!(null.next_page_token, None);
+        let missing: HistoricalBarsResponse = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(missing.bars.is_empty());
+        let filled: HistoricalBarsResponse = serde_json::from_str(
+            r#"{"bars":[{"t":"2024-01-02T09:30:00Z","o":1,"h":2,"l":0.5,"c":1.5,"v":10,"vw":1.2,"n":3}],"next_page_token":"abc"}"#,
+        )
+        .unwrap();
+        assert_eq!(filled.bars.len(), 1);
+        assert_eq!(filled.next_page_token.as_deref(), Some("abc"));
+    }
 }
 
 /// Snapshot of account balances and status from `GET /account`.
@@ -881,10 +919,25 @@ pub struct MinuteBar {
     pub c: f64,
 }
 
+/// Deserialize a JSON `null` as an empty list.
+///
+/// The data API answers `"bars": null`, not `[]`, when nothing matches the
+/// request (for example today's UTC date before the first IEX print).
+fn null_as_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// Response wrapper for `GET /v2/stocks/{symbol}/bars`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct BarsResponse {
     /// Ordered list of 1-minute bars for the requested symbol and date range.
+    ///
+    /// Empty when the API returns `null` or omits the field.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub bars: Vec<MinuteBar>,
 }
 
@@ -944,6 +997,9 @@ pub struct HistoricalBar {
 #[derive(Debug, Clone, Deserialize)]
 pub struct HistoricalBarsResponse {
     /// Bars for this page, in chronological order.
+    ///
+    /// Empty when the API returns `null` or omits the field.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub bars: Vec<HistoricalBar>,
     /// Opaque token to fetch the next page; `None` when all bars have been returned.
     #[serde(default)]
