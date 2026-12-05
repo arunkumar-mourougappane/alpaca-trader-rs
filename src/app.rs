@@ -128,6 +128,7 @@ pub(crate) mod test_helpers {
             notional: None,
             order_type: "limit".into(),
             limit_price: None,
+            stop_price: None,
             status: status.into(),
             submitted_at: None,
             filled_at: None,

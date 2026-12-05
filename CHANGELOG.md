@@ -7,6 +7,18 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`Order::stop_price`** (#253) — the price a resting `stop` or `stop_limit` order triggers at, as `Option<Decimal>`. Alpaca always sent it; `Order` used to drop it, so a stop's price could be placed but not read back. It is `None` for other order types, and for `null`, an empty string or a missing key, and it keeps the scale Alpaca sent (`"96.00"`).
+
+### Changed (library API)
+
+- `types::Order` has a new public field, `stop_price`. Reading orders is unaffected. Code that builds an `Order` with a struct literal must set it (`stop_price: None`). `Order` is a response type that callers receive more than construct, but this is source-breaking for those who construct one, so the next release should be a minor version at least; making the response types `#[non_exhaustive]` would stop this recurring but is itself a breaking change.
+
+---
+
 ## [1.0.0] — 2026-12-01
 
 The first stable release. The terminal app gains **multiple watchlists**, a **trade history tab with realised P&L**, **pre-flight order checks** and a **full-size equity chart**. The library is hardened for 1.0 (#239, #240): typed errors, retries, decimal money, typed IDs and a `tui` feature. These library changes are **breaking for crates that depend on `alpaca-trader-rs`**; read *Changed (library API)* below before upgrading.

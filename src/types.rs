@@ -967,6 +967,67 @@ mod tests {
             serde_json::from_str(&format!(r#"{{"id":"{UUID}","name":"n"}}"#)).unwrap();
         assert_eq!(s.id, w.id);
     }
+
+    // ── Order::stop_price ────────────────────────────────────────────────────
+
+    fn order_json(stop: &str) -> String {
+        format!(
+            r#"{{"id":"{}","symbol":"AAPL","side":"sell","order_type":"stop",
+                "status":"new","filled_qty":"0","time_in_force":"gtc"{stop}}}"#,
+            fixture_uuid("o")
+        )
+    }
+
+    #[test]
+    fn a_stop_price_is_read_exactly_as_sent() {
+        let o: Order = serde_json::from_str(&order_json(r#","stop_price":"96.00""#)).unwrap();
+        assert_eq!(o.stop_price, Some(dec!(96.00)));
+        assert_eq!(o.stop_price.unwrap().to_string(), "96.00");
+    }
+
+    #[test]
+    fn a_stop_price_that_is_null_empty_or_absent_is_none() {
+        for stop in [
+            r#","stop_price":null"#,
+            r#","stop_price":"""#,
+            r#","stop_price":"  ""#,
+            "",
+        ] {
+            let o: Order = serde_json::from_str(&order_json(stop)).unwrap();
+            assert_eq!(o.stop_price, None, "{stop:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_price_that_is_not_a_number_is_a_decode_error_not_a_silent_none() {
+        let err = serde_json::from_str::<Order>(&order_json(r#","stop_price":"abc""#)).unwrap_err();
+        assert!(
+            err.to_string().contains("'abc' is not a valid amount"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_stop_price_may_arrive_as_a_json_number() {
+        let o: Order = serde_json::from_str(&order_json(r#","stop_price":96.5"#)).unwrap();
+        assert_eq!(o.stop_price, Some(dec!(96.5)));
+    }
+
+    #[test]
+    fn a_stop_limit_order_has_both_prices() {
+        let json = order_json(r#","stop_price":"96.00","limit_price":"95.50""#);
+        let o: Order = serde_json::from_str(&json).unwrap();
+        assert_eq!(o.stop_price, Some(dec!(96.00)));
+        assert_eq!(o.limit_price, Some(dec!(95.50)));
+    }
+
+    #[test]
+    fn the_stop_price_survives_an_encode_and_decode() {
+        let o: Order = serde_json::from_str(&order_json(r#","stop_price":"96.00""#)).unwrap();
+        let v = serde_json::to_value(&o).unwrap();
+        assert_eq!(v["stop_price"], "96.00");
+        assert_eq!(serde_json::from_value::<Order>(v).unwrap(), o);
+    }
 }
 
 /// Snapshot of account balances and status from `GET /account`.
@@ -1061,6 +1122,10 @@ pub struct Order {
     /// Limit price for limit orders; absent for market orders.
     #[serde(default, with = "money_opt")]
     pub limit_price: Option<Decimal>,
+    /// The price a `stop` or `stop_limit` order triggers at; `None` for other
+    /// order types, or when the API sends `null`, an empty string or nothing.
+    #[serde(default, with = "money_opt")]
+    pub stop_price: Option<Decimal>,
     /// Current order status (e.g., `"new"`, `"filled"`, `"canceled"`).
     pub status: String,
     /// ISO 8601 timestamp of when the order was submitted.
