@@ -6,7 +6,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-alpaca-trader-rs = "1.0"
+alpaca-trader-rs = "1.1"
 tokio = { version = "1", features = ["full"] }
 ```
 
@@ -243,7 +243,7 @@ types only:
 
 ```toml
 [dependencies]
-alpaca-trader-rs = { version = "1.0", default-features = false }
+alpaca-trader-rs = { version = "1.1", default-features = false }
 ```
 
 This leaves out `ratatui`, `crossterm`, `clap` and the clipboard and keychain crates, along
