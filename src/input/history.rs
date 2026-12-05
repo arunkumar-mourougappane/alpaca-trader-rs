@@ -135,6 +135,7 @@ mod tests {
             notional: None,
             order_type: "market".into(),
             limit_price: None,
+            stop_price: None,
             status: "filled".into(),
             submitted_at: Some(at.into()),
             filled_at: Some(at.into()),

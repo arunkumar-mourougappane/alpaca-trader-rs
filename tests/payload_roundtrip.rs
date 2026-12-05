@@ -159,6 +159,40 @@ fn a_filled_market_order_keeps_four_decimal_fill_prices() {
 }
 
 #[test]
+fn a_resting_stop_order_keeps_its_stop_price_scale() {
+    let (o, json): (Order, _) = roundtrip("order_stop_new.json");
+    assert_eq!(o.order_type, "stop");
+    assert_eq!(o.stop_price, Some(dec!(96.00)));
+    assert_eq!(o.stop_price.unwrap().to_string(), "96.00");
+    assert_eq!(
+        json["stop_price"], "96.00",
+        "written back as the same string"
+    );
+    assert_eq!(o.limit_price, None, "a plain stop has no limit price");
+}
+
+#[test]
+fn orders_that_are_not_stops_have_no_stop_price() {
+    for name in [
+        "order_limit_new.json",
+        "order_market_filled.json",
+        "order_bracket.json",
+    ] {
+        let (o, json): (Order, _) = roundtrip(name);
+        assert_eq!(o.stop_price, None, "{name}");
+        assert_eq!(json["stop_price"], Value::Null, "{name}");
+    }
+}
+
+#[test]
+fn an_order_payload_without_a_stop_price_key_at_all_still_decodes() {
+    // order_notional.json predates the field and has no "stop_price" key.
+    let (o, json): (Order, _) = roundtrip("order_notional.json");
+    assert_eq!(o.stop_price, None);
+    assert_eq!(json["stop_price"], Value::Null);
+}
+
+#[test]
 fn a_notional_order_has_no_quantity() {
     let (o, json): (Order, _) = roundtrip("order_notional.json");
     assert_eq!(o.qty, None);
@@ -287,6 +321,7 @@ fn every_fixture_is_exercised_by_a_test() {
         "order_limit_new.json",
         "order_market_filled.json",
         "order_notional.json",
+        "order_stop_new.json",
         "order_bracket.json",
         "asset.json",
         "watchlist.json",

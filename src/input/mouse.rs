@@ -600,6 +600,7 @@ mod tests {
             notional: None,
             order_type: "market".into(),
             limit_price: None,
+            stop_price: None,
             status: "new".into(),
             submitted_at: None,
             filled_at: None,
