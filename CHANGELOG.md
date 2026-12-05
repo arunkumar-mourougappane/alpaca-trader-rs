@@ -7,15 +7,19 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
-## [Unreleased]
+## [1.1.0] — 2026-12-05
+
+A small library release: `Order` now carries the price of a resting stop. The terminal app is unchanged.
 
 ### Added
 
-- **`Order::stop_price`** (#253) — the price a resting `stop` or `stop_limit` order triggers at, as `Option<Decimal>`. Alpaca always sent it; `Order` used to drop it, so a stop's price could be placed but not read back. It is `None` for other order types, and for `null`, an empty string or a missing key, and it keeps the scale Alpaca sent (`"96.00"`).
+- **`Order::stop_price`** (#253, #254) — the price a resting `stop` or `stop_limit` order triggers at, as `Option<Decimal>`. Alpaca always sent it; `Order` used to drop it, so a stop's price could be placed with `OrderRequest::stop_price` but not read back. It is `None` for other order types, and for `null`, an empty string or a missing key. It keeps the scale Alpaca sent (`"96.00"`), and a value that is not a number is an `error::Error::Decode`.
 
 ### Changed (library API)
 
-- `types::Order` has a new public field, `stop_price`. Reading orders is unaffected. Code that builds an `Order` with a struct literal must set it (`stop_price: None`). `Order` is a response type that callers receive more than construct, but this is source-breaking for those who construct one, so the next release should be a minor version at least; making the response types `#[non_exhaustive]` would stop this recurring but is itself a breaking change.
+- `types::Order` has a new public field, `stop_price`. Reading orders is unaffected. Code that builds an `Order` with a struct literal must set it (`stop_price: None`). `Order` is a response type that callers receive more than construct, which is why this ships in a minor release rather than waiting for 2.0; making the response types `#[non_exhaustive]` would stop this recurring but is itself a breaking change.
+
+[1.1.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.0.0...v1.1.0
 
 ---
 
