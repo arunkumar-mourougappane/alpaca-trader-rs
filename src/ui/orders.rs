@@ -310,6 +310,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("sell-id"),
             symbol: "TSLA".into(),
             side: "sell".into(),
@@ -335,6 +336,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("limit-id"),
             symbol: "NVDA".into(),
             side: "buy".into(),
@@ -381,6 +383,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("filled-id"),
             symbol: "MSFT".into(),
             side: "buy".into(),
@@ -410,6 +413,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("filled-id2"),
             symbol: "AMZN".into(),
             side: "sell".into(),
@@ -466,6 +470,7 @@ mod tests {
 
     fn make_order_with_symbol(id: &str, symbol: &str) -> crate::types::Order {
         crate::types::Order {
+            client_order_id: None,
             id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: "buy".into(),
@@ -569,6 +574,7 @@ mod tests {
 
     fn make_order_full(id: &str, symbol: &str, side: &str, status: &str) -> crate::types::Order {
         crate::types::Order {
+            client_order_id: None,
             id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: side.into(),
@@ -672,6 +678,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("early"),
             symbol: "AAPL".into(),
             side: "buy".into(),
@@ -688,6 +695,7 @@ mod tests {
             time_in_force: "day".into(),
         });
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("late"),
             symbol: "TSLA".into(),
             side: "buy".into(),
@@ -737,6 +745,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("notional-id"),
             symbol: "SPY".into(),
             side: "buy".into(),
@@ -778,6 +787,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("ts-order"),
             symbol: "GOOG".into(),
             side: "buy".into(),
@@ -833,6 +843,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("fq-zero"),
             symbol: "AMZN".into(),
             side: "buy".into(),
@@ -859,6 +870,7 @@ mod tests {
         use crate::types::Order;
         let mut app = make_test_app();
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("fq-empty"),
             symbol: "META".into(),
             side: "buy".into(),

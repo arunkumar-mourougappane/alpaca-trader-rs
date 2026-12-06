@@ -3905,6 +3905,7 @@ mod tests {
         let mut app = make_test_app();
         app.positions.push(make_position("AAPL"));
         app.orders.push(crate::types::Order {
+            client_order_id: None,
             id: OrderId::from_name("ord-1"),
             symbol: "AAPL".into(),
             side: "buy".into(),
@@ -3937,6 +3938,7 @@ mod tests {
         app.positions.push(make_position("AAPL"));
         // filled orders should NOT appear in the open-orders pane
         app.orders.push(crate::types::Order {
+            client_order_id: None,
             id: OrderId::from_name("ord-filled"),
             symbol: "AAPL".into(),
             side: "buy".into(),
@@ -4004,6 +4006,7 @@ mod tests {
         let mut app = make_test_app();
         app.positions.push(make_position("AAPL"));
         app.orders.push(crate::types::Order {
+            client_order_id: None,
             id: OrderId::from_name("ord-mkt"),
             symbol: "AAPL".into(),
             side: "buy".into(),

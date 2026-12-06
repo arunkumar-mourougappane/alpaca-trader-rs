@@ -492,6 +492,28 @@ impl AlpacaClient {
         .await
     }
 
+    /// Fetch a single order by the ID the client gave it
+    /// (`GET /orders:by_client_order_id`).
+    ///
+    /// Use it after [`submit_order`](Self::submit_order) fails with
+    /// [`Error::Timeout`] or [`Error::Network`] to find out whether the order
+    /// was accepted.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] with status 404 when there is no such order. Soon after a
+    /// failed submission that does not prove there never will be one: the
+    /// request may still be in progress.
+    pub async fn get_order_by_client_order_id(&self, client_order_id: &str) -> Result<Order> {
+        self.fetch(
+            Method::GET,
+            self.url("/orders:by_client_order_id"),
+            &[("client_order_id", client_order_id)],
+            None,
+        )
+        .await
+    }
+
     /// Fetch the current market clock (`GET /clock`).
     ///
     /// Returns whether the market is open and the next open/close times.

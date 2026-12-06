@@ -121,6 +121,7 @@ pub(crate) mod test_helpers {
 
     pub fn make_order(id: &str, status: &str) -> Order {
         Order {
+            client_order_id: None,
             id: OrderId::from_name(id),
             symbol: "AAPL".into(),
             side: "buy".into(),

@@ -128,6 +128,7 @@ mod tests {
 
     fn order(id: &str, symbol: &str, side: &str, price: &str, at: &str) -> Order {
         Order {
+            client_order_id: None,
             id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: side.into(),

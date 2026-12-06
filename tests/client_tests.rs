@@ -929,3 +929,58 @@ async fn with_timeouts_keeps_the_proxy() {
 
     assert_eq!(requests_seen(&proxy).await, 1);
 }
+
+// ── client_order_id ──────────────────────────────────────────────────────────
+
+#[test]
+fn client_order_id_is_sent_only_when_set() {
+    let unset = serde_json::to_value(OrderRequest::default()).unwrap();
+    assert!(unset.get("client_order_id").is_none(), "{unset}");
+
+    let set = serde_json::to_value(OrderRequest {
+        client_order_id: Some("rebalance-42".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(set["client_order_id"], "rebalance-42");
+}
+
+#[tokio::test]
+async fn get_order_by_client_order_id_queries_and_decodes() {
+    let server = MockServer::start().await;
+    let mut body = order_json("order-1");
+    // Characters that must be escaped in a query string.
+    body["client_order_id"] = json!("a b&c=1");
+    Mock::given(method("GET"))
+        .and(path("/orders:by_client_order_id"))
+        .and(query_param("client_order_id", "a b&c=1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+
+    let order = AlpacaClient::new(test_config(server.uri()))
+        .get_order_by_client_order_id("a b&c=1")
+        .await
+        .unwrap();
+
+    assert_eq!(order.id, OrderId::from_name("order-1"));
+    assert_eq!(order.client_order_id.as_deref(), Some("a b&c=1"));
+}
+
+#[tokio::test]
+async fn get_order_by_client_order_id_reports_a_missing_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"message": "order not found"})),
+        )
+        .mount(&server)
+        .await;
+
+    let err = AlpacaClient::new(test_config(server.uri()))
+        .get_order_by_client_order_id("nope")
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.status(), Some(404));
+}
