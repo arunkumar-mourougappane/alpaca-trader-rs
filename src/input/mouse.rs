@@ -593,6 +593,7 @@ mod tests {
         let mut app = make_test_app();
         app.active_tab = Tab::Orders;
         app.orders.push(Order {
+            client_order_id: None,
             id: OrderId::from_name("o1"),
             symbol: "AAPL".into(),
             side: "buy".into(),

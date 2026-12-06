@@ -172,6 +172,24 @@ fn a_resting_stop_order_keeps_its_stop_price_scale() {
 }
 
 #[test]
+fn orders_keep_their_client_order_id() {
+    for name in [
+        "order_limit_new.json",
+        "order_market_filled.json",
+        "order_stop_new.json",
+    ] {
+        let original: Value = serde_json::from_str(&fixture(name)).unwrap();
+        let (order, _) = roundtrip::<Order>(name);
+        let expected = original["client_order_id"].as_str();
+        assert!(expected.is_some(), "{name}");
+        assert_eq!(order.client_order_id.as_deref(), expected, "{name}");
+    }
+    // order_notional.json has no "client_order_id" key.
+    let (order, _) = roundtrip::<Order>("order_notional.json");
+    assert_eq!(order.client_order_id, None);
+}
+
+#[test]
 fn orders_that_are_not_stops_have_no_stop_price() {
     for name in [
         "order_limit_new.json",

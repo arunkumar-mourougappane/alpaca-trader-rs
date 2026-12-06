@@ -44,7 +44,9 @@ pub enum Error {
     /// [`Timeouts`](crate::client::Timeouts).
     ///
     /// The server may still have acted on the request. After a timed-out order
-    /// submission, check the open and closed orders before submitting again.
+    /// submission, look the order up with
+    /// [`AlpacaClient::get_order_by_client_order_id`](crate::client::AlpacaClient::get_order_by_client_order_id)
+    /// before submitting again.
     #[error("request timed out: {0}")]
     Timeout(#[source] reqwest::Error),
     /// The response was a success but not the JSON the client expected.

@@ -5147,6 +5147,7 @@ mod tests {
         at: &str,
     ) -> crate::types::Order {
         crate::types::Order {
+            client_order_id: None,
             id: OrderId::from_name(id),
             symbol: symbol.into(),
             side: side.into(),

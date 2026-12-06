@@ -126,6 +126,7 @@ async fn handle(cmd: Command, tx: &Sender<Event>, client: &AlpacaClient, refresh
                     (None, None, None)
                 };
             let req = OrderRequest {
+                client_order_id: None,
                 symbol: symbol.clone(),
                 qty,
                 notional: None,

@@ -1107,6 +1107,10 @@ pub struct Position {
 pub struct Order {
     /// Unique order ID assigned by Alpaca.
     pub id: OrderId,
+    /// The ID given in [`OrderRequest::client_order_id`], or one Alpaca
+    /// generated when none was given.
+    #[serde(default)]
+    pub client_order_id: Option<String>,
     /// Ticker symbol the order is for.
     pub symbol: String,
     /// Order direction: `"buy"` or `"sell"`.
@@ -1285,6 +1289,15 @@ pub struct OrderRequest {
     /// Stop-loss leg; required when `order_class` is `"bracket"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_loss: Option<StopLossLeg>,
+    /// Your own unique ID for the order; Alpaca generates one when omitted.
+    ///
+    /// Set it to be able to find the order again with
+    /// [`AlpacaClient::get_order_by_client_order_id`] when the submission fails
+    /// without an answer.
+    ///
+    /// [`AlpacaClient::get_order_by_client_order_id`]: crate::client::AlpacaClient::get_order_by_client_order_id
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_order_id: Option<String>,
 }
 
 /// Current market clock from `GET /clock`.
