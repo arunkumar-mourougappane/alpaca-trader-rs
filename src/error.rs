@@ -13,10 +13,10 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The API key or secret was rejected (HTTP 401 or 403).
+    /// The API key or secret was rejected (HTTP 401).
     #[error("authentication failed (HTTP {status}): {message}")]
     Auth {
-        /// The HTTP status: 401 for bad credentials, 403 for insufficient rights.
+        /// The HTTP status, always 401 from this client.
         status: u16,
         /// The message Alpaca returned, or the start of the response body.
         message: String,
@@ -27,8 +27,11 @@ pub enum Error {
         /// How long the server asked to wait, from the `Retry-After` header.
         retry_after: Option<Duration>,
     },
-    /// Any other non-success status: a rejected request (4xx such as 404 or
-    /// 422) or a server failure (5xx) that outlasted the retry budget.
+    /// Any other non-success status: a rejected request (4xx such as 403, 404
+    /// or 422) or a server failure (5xx) that outlasted the retry budget.
+    ///
+    /// A 403 means the request was refused although the key was accepted, for
+    /// example for insufficient buying power or shares.
     #[error("Alpaca API error (HTTP {status}): {message}")]
     Api {
         /// The HTTP status code.
@@ -125,10 +128,10 @@ mod tests {
     #[test]
     fn status_is_reported_for_every_variant_that_has_one() {
         let auth = Error::Auth {
-            status: 403,
+            status: 401,
             message: "no".into(),
         };
-        assert_eq!(auth.status(), Some(403));
+        assert_eq!(auth.status(), Some(401));
         let api = Error::Api {
             status: 422,
             message: "bad".into(),
