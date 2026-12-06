@@ -147,6 +147,11 @@ async fn run_once(
                     Some(Ok(Message::Text(text))) => {
                         process_message(tx, &text).await;
                     }
+                    // The paper endpoint sends the same JSON in binary frames.
+                    Some(Ok(Message::Binary(data))) => match std::str::from_utf8(&data) {
+                        Ok(text) => process_message(tx, text).await,
+                        Err(e) => warn!(error = %e, "account stream binary frame is not UTF-8"),
+                    },
                     Some(Ok(Message::Ping(data))) => {
                         write.send(Message::Pong(data)).await?;
                     }
@@ -371,6 +376,57 @@ mod integration {
         assert_eq!(order.id, OrderId::from_name("order-abc"));
         assert_eq!(order.symbol, "AAPL");
         assert_eq!(order.status, "filled");
+    }
+
+    #[tokio::test]
+    async fn account_run_once_binary_frames_emit_trade_update() {
+        let (listener, url) = bind_local().await;
+
+        // The paper endpoint sends its replies and updates as binary frames.
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(tcp).await.unwrap();
+            let _ = ws.next().await; // consume auth
+            ws.send(Message::Binary(
+                r#"{"stream":"authorization","data":{"status":"authorized"}}"#.into(),
+            ))
+            .await
+            .unwrap();
+            let _ = ws.next().await; // consume listen
+
+            // A frame that is not UTF-8 is skipped, not fatal.
+            ws.send(Message::Binary(vec![0xff, 0xfe].into()))
+                .await
+                .unwrap();
+            ws.send(Message::Binary(trade_update_json().into()))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        });
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let cancel2 = cancel.clone();
+        let task =
+            tokio::spawn(async move { run_once_direct(&tx, &cancel2, &test_config(), &url).await });
+
+        let order = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match rx.recv().await? {
+                    Event::TradeUpdate { order: o, .. } => return Some(o),
+                    _ => continue,
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for TradeUpdate")
+        .expect("channel closed");
+
+        assert_eq!(order.symbol, "AAPL");
+        assert_eq!(order.status, "filled");
+
+        cancel.cancel();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]
