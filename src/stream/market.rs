@@ -8,10 +8,11 @@
 //! [`MarketQuote`]: crate::events::Event::MarketQuote
 use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
+use anyhow::Context;
+use futures::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc::Sender, watch};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -19,7 +20,23 @@ use crate::config::AlpacaConfig;
 use crate::events::{Event, StreamKind};
 use crate::prefs::AppPrefs;
 use crate::proxy::{connect_ws, ProxyRules};
+use crate::stream::CONNECT_TIMEOUT;
 use crate::types::Quote;
+
+/// The deadline for one connection attempt, and whether it got connected.
+struct Attempt {
+    timeout: Duration,
+    connected: bool,
+}
+
+impl Attempt {
+    fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            connected: false,
+        }
+    }
+}
 
 /// Connects to the Alpaca market data WebSocket for the feed in
 /// `config.data_feed` (IEX, SIP or crypto), subscribes to quotes for the given
@@ -70,12 +87,28 @@ async fn run_inner(
             }
         }
 
-        match run_once(&tx, &cancel, &config, &mut symbol_rx, url, &rules).await {
+        let mut this = Attempt::new(CONNECT_TIMEOUT);
+        match run_once(
+            &tx,
+            &cancel,
+            &config,
+            &mut symbol_rx,
+            url,
+            &rules,
+            &mut this,
+        )
+        .await
+        {
             Ok(_) => {
                 // clean shutdown requested
                 return;
             }
             Err(e) => {
+                // The limit and the backoff apply to consecutive failures.
+                if this.connected {
+                    attempt = 0;
+                    backoff = base_backoff;
+                }
                 attempt += 1;
                 if max_attempts > 0 && attempt >= max_attempts {
                     warn!(
@@ -111,43 +144,28 @@ async fn run_once(
     symbol_rx: &mut watch::Receiver<Vec<String>>,
     url: &str,
     rules: &ProxyRules,
+    attempt: &mut Attempt,
 ) -> anyhow::Result<()> {
     info!(url = url, "connecting to market data stream");
 
-    let ws = connect_ws(url, rules).await?;
-    let (mut write, mut read) = ws.split();
-
-    // Alpaca sends a "connected" welcome frame immediately on connect — consume
-    // it before sending auth, otherwise the auth response is never seen.
-    if let Some(Ok(msg)) = read.next().await {
-        let text = msg.into_text().unwrap_or_default();
-        debug!(msg = %text, "market stream welcome");
-        if !text.contains("connected") {
-            anyhow::bail!("market stream unexpected handshake: {text}");
+    let establish = async {
+        let ws = connect_ws(url, rules).await?;
+        let (mut write, mut read) = ws.split();
+        handshake(&mut write, &mut read, config).await?;
+        anyhow::Ok((write, read))
+    };
+    let (mut write, mut read) = tokio::select! {
+        _ = cancel.cancelled() => return Ok(()),
+        result = tokio::time::timeout(attempt.timeout, establish) => {
+            result.context("timed out connecting to market data stream")??
         }
-    }
-
-    // Authenticate
-    let auth = json!({
-        "action": "auth",
-        "key": config.key,
-        "secret": config.secret
-    });
-    write.send(Message::Text(auth.to_string().into())).await?;
-
-    // Wait for auth confirmation
-    if let Some(Ok(msg)) = read.next().await {
-        let text = msg.into_text().unwrap_or_default();
-        debug!(msg = %text, "market stream auth response");
-        if !text.contains("authenticated") && !text.contains("already authenticated") {
-            anyhow::bail!("market stream auth failed: {text}");
-        }
-    }
+    };
 
     // Subscribe to current symbols
     let symbols = symbol_rx.borrow().clone();
     subscribe(&mut write, &symbols).await?;
     info!(count = symbols.len(), "subscribed to market quotes");
+    attempt.connected = true;
     let _ = tx.send(Event::StreamConnected(StreamKind::Market)).await;
 
     let mut prev_symbols = symbols;
@@ -193,6 +211,51 @@ async fn run_once(
                     Some(Ok(_)) => {}
                 }
             }
+        }
+    }
+}
+
+/// Waits for the welcome frame, then authenticates.
+async fn handshake(
+    write: &mut (impl Sink<Message, Error = WsError> + Unpin),
+    read: &mut (impl Stream<Item = Result<Message, WsError>> + Unpin),
+    config: &AlpacaConfig,
+) -> anyhow::Result<()> {
+    // Alpaca sends a "connected" welcome frame immediately on connect — consume
+    // it before sending auth, otherwise the auth response is never seen.
+    let welcome = next_reply(read).await?;
+    if !welcome.contains("connected") {
+        anyhow::bail!("market stream unexpected handshake: {welcome}");
+    }
+
+    let auth = json!({
+        "action": "auth",
+        "key": config.key,
+        "secret": config.secret
+    });
+    write.send(Message::Text(auth.to_string().into())).await?;
+
+    let reply = next_reply(read).await?;
+    if !reply.contains("authenticated") {
+        anyhow::bail!("market stream auth failed: {reply}");
+    }
+    Ok(())
+}
+
+/// Reads the next data frame as text, skipping control frames.
+async fn next_reply(
+    read: &mut (impl Stream<Item = Result<Message, WsError>> + Unpin),
+) -> anyhow::Result<String> {
+    loop {
+        match read.next().await {
+            None => anyhow::bail!("market stream closed during handshake"),
+            Some(Err(e)) => anyhow::bail!("market stream error during handshake: {e}"),
+            Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                let text = msg.into_text()?.to_string();
+                debug!(msg = %text, "market stream handshake reply");
+                return Ok(text);
+            }
+            Some(Ok(_)) => {}
         }
     }
 }
@@ -342,7 +405,9 @@ mod integration {
         symbol_rx: &mut watch::Receiver<Vec<String>>,
         url: &str,
     ) -> anyhow::Result<()> {
-        run_once(tx, cancel, config, symbol_rx, url, &ProxyRules::direct()).await
+        let rules = ProxyRules::direct();
+        let mut attempt = Attempt::new(CONNECT_TIMEOUT);
+        run_once(tx, cancel, config, symbol_rx, url, &rules, &mut attempt).await
     }
 
     fn test_config() -> AlpacaConfig {
@@ -479,6 +544,199 @@ mod integration {
             result.is_err(),
             "unexpected welcome frame should return Err"
         );
+    }
+
+    const WELCOME: &str = r#"[{"T":"success","msg":"connected"}]"#;
+    const AUTHENTICATED: &str = r#"[{"T":"success","msg":"authenticated"}]"#;
+
+    /// Serves one connection: sends the welcome and then the auth reply, as far
+    /// as `frames` goes, reading the client's request before the second.
+    async fn serve_handshake(
+        listener: &tokio::net::TcpListener,
+        frames: &[&'static str],
+    ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = accept_async(tcp).await.unwrap();
+        for (i, frame) in frames.iter().enumerate() {
+            if i > 0 {
+                let _ = ws.next().await;
+            }
+            ws.send(Message::Text((*frame).into())).await.unwrap();
+        }
+        ws
+    }
+
+    /// One `run_once` against `url` with a short deadline.
+    async fn run_short(url: &str) -> (anyhow::Result<()>, Attempt, Vec<Event>) {
+        let (tx, mut rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let (_sym_tx, mut sym_rx) = watch::channel(vec!["AAPL".to_string()]);
+        let rules = ProxyRules::direct();
+        let config = test_config();
+        let mut attempt = Attempt::new(Duration::from_millis(100));
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run_once(
+                &tx,
+                &cancel,
+                &config,
+                &mut sym_rx,
+                url,
+                &rules,
+                &mut attempt,
+            ),
+        )
+        .await
+        .expect("run_once should give up on its own");
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        (result, attempt, events)
+    }
+
+    #[tokio::test]
+    async fn market_run_once_times_out_without_an_upgrade_response() {
+        // The listener never accepts, so the WebSocket upgrade goes unanswered.
+        let (_listener, url) = bind_local().await;
+
+        let (result, attempt, events) = run_short(&url).await;
+
+        let err = result.expect_err("should fail").to_string();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(!attempt.connected);
+        assert!(events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn market_run_once_times_out_without_a_reply() {
+        // Silent before the welcome, then silent after the auth request.
+        let scripts: [&'static [&'static str]; 2] = [&[], &[WELCOME]];
+        for frames in scripts {
+            let (listener, url) = bind_local().await;
+            let server = tokio::spawn(async move {
+                let mut ws = serve_handshake(&listener, frames).await;
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+
+            let (result, attempt, events) = run_short(&url).await;
+
+            let err = result.expect_err("should fail").to_string();
+            assert!(err.contains("timed out"), "{err}");
+            assert!(!attempt.connected);
+            assert!(events.is_empty(), "must not report connected");
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn market_run_once_closed_during_handshake_returns_err() {
+        // Closed before the welcome, then before the auth reply.
+        let scripts: [&'static [&'static str]; 2] = [&[], &[WELCOME]];
+        for frames in scripts {
+            let (listener, url) = bind_local().await;
+            let server = tokio::spawn(async move {
+                let mut ws = serve_handshake(&listener, frames).await;
+                // Closing with a request still unread would reset the connection.
+                if !frames.is_empty() {
+                    let _ = ws.next().await;
+                }
+                let _ = ws.close(None).await;
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+
+            let (result, attempt, events) = run_short(&url).await;
+
+            let err = result.expect_err("should fail").to_string();
+            assert!(err.contains("closed during handshake"), "{err}");
+            assert!(!attempt.connected);
+            assert!(events.is_empty(), "must not report connected");
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn market_run_once_dropped_during_handshake_returns_err() {
+        let (listener, url) = bind_local().await;
+        tokio::spawn(async move {
+            // Dropped without a closing handshake.
+            drop(serve_handshake(&listener, &[WELCOME]).await);
+        });
+
+        let (result, _, events) = run_short(&url).await;
+
+        let err = result.expect_err("should fail").to_string();
+        assert!(err.contains("handshake"), "{err}");
+        assert!(events.is_empty(), "must not report connected");
+    }
+
+    #[tokio::test]
+    async fn market_run_once_cancels_while_awaiting_reply() {
+        let (listener, url) = bind_local().await;
+        let server = tokio::spawn(async move {
+            let mut ws = serve_handshake(&listener, &[WELCOME]).await;
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        let (tx, _rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let cancel2 = cancel.clone();
+        let (_sym_tx, mut sym_rx) = watch::channel(vec!["AAPL".to_string()]);
+        let task = tokio::spawn(async move {
+            run_once_direct(&tx, &cancel2, &test_config(), &mut sym_rx, &url).await
+        });
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        cancel.cancel();
+
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("task should finish within 1s after cancellation");
+        assert!(matches!(result.unwrap(), Ok(())));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn market_run_successful_connection_resets_retry_count() {
+        let (listener, url) = bind_local().await;
+
+        // Two connections that succeed and then drop.
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let mut ws = serve_handshake(&listener, &[WELCOME, AUTHENTICATED]).await;
+                let _ = ws.next().await; // consume subscribe
+                let _ = ws.close(None).await;
+            }
+            // Hand the listener back so the third attempt is not refused.
+            listener
+        });
+
+        let mut prefs = hermetic_prefs();
+        prefs.stream.reconnect_max_attempts = 2;
+        prefs.stream.reconnect_backoff_base_ms = 10;
+
+        let (tx, mut rx) = mpsc::channel(32);
+        let cancel = CancellationToken::new();
+        let cancel2 = cancel.clone();
+        let (_sym_tx, sym_rx) = watch::channel(vec!["AAPL".to_string()]);
+        let client = tokio::spawn(async move {
+            run_inner(tx, cancel2, test_config(), sym_rx, &url, prefs).await;
+        });
+
+        let mut attempts = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while attempts.len() < 2 {
+                // Giving up drops the sender, so `recv` returns `None`.
+                let event = rx.recv().await.expect("gave up after a good connection");
+                if let Event::StreamReconnecting { attempt, .. } = event {
+                    attempts.push(attempt);
+                }
+            }
+        })
+        .await
+        .expect("should reconnect twice");
+
+        cancel.cancel();
+        assert_eq!(attempts, [1, 1]);
+        client.await.unwrap();
+        drop(server.await.unwrap());
     }
 
     #[tokio::test]

@@ -19,11 +19,10 @@ use crate::config::AlpacaConfig;
 use crate::events::{Event, StreamKind};
 use crate::prefs::AppPrefs;
 use crate::proxy::{connect_ws, ProxyRules};
+use crate::stream::CONNECT_TIMEOUT;
 use crate::types::Order;
 
 const MAX_BACKOFF_SECS: u64 = 30;
-/// How long one attempt may take to connect, log in and subscribe.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Connects to the Alpaca account stream, listens for trade updates (fills,
 /// cancels, rejects), and emits `Event::TradeUpdate` on each state change.
