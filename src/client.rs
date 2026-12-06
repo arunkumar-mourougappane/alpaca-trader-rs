@@ -2,6 +2,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use chrono::{DateTime, SecondsFormat, TimeDelta};
+
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
@@ -16,6 +18,9 @@ use crate::types::{
     MinuteBar, NewsArticle, NewsResponse, Order, OrderId, OrderRequest, PortfolioHistory, Position,
     Snapshot, Watchlist, WatchlistId, WatchlistSummary,
 };
+
+/// The most orders `GET /orders` returns in one page.
+const ORDERS_PAGE_SIZE: u32 = 500;
 
 /// No query string.
 const NO_QUERY: &[(&str, &str)] = &[];
@@ -93,6 +98,35 @@ fn build_http(proxy: Option<reqwest::Proxy>, timeouts: Timeouts) -> Result<reqwe
     builder
         .build()
         .map_err(|e| Error::Config(format!("failed to build HTTP client: {e}")))
+}
+
+/// How the next page of `/orders` is bounded. `until` is exclusive.
+#[derive(Clone, Copy, PartialEq)]
+enum Cursor {
+    /// At the oldest submit time seen. Pages cannot overlap, but orders that
+    /// share that time and did not fit are skipped.
+    Exclusive,
+    /// Just after it, so those orders are read again along with the rest.
+    Overlapping,
+}
+
+/// Why a walk through `/orders` ended.
+#[derive(PartialEq)]
+enum WalkEnd {
+    /// A short page: there is nothing more.
+    ShortPage,
+    /// A full page that gave nothing to continue from.
+    Stuck,
+    /// The page limit was reached.
+    PageCap,
+}
+
+/// `timestamp` a microsecond later, or unchanged if it is not RFC 3339.
+fn just_after(timestamp: &str) -> String {
+    DateTime::parse_from_rfc3339(timestamp).map_or_else(
+        |_| timestamp.to_owned(),
+        |t| (t + TimeDelta::microseconds(1)).to_rfc3339_opts(SecondsFormat::AutoSi, true),
+    )
 }
 
 /// The error for a non-success `status`, from the response `body` and its
@@ -374,16 +408,29 @@ impl AlpacaClient {
             .await
     }
 
-    /// Fetch orders filtered by `status` (`GET /orders?status=<status>&limit=100`).
+    /// Fetch every order with `status` (`GET /orders`), newest first.
     ///
     /// Common values for `status`: `"open"`, `"closed"`, `"all"`.
+    ///
+    /// Reads as many pages of 500 as it takes. For `"closed"` and `"all"` that
+    /// is the account's whole order history; use
+    /// [`get_closed_orders`](Self::get_closed_orders) to read a bounded part.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Incomplete`] if the end of the list cannot be reached. A partial
+    /// list is never returned.
     pub async fn get_orders(&self, status: &str) -> Result<Vec<Order>> {
-        self.fetch_or_default(
-            Method::GET,
-            self.url("/orders"),
-            &[("status", status), ("limit", "100")],
-        )
-        .await
+        let (orders, end) = self
+            .walk_orders(status, ORDERS_PAGE_SIZE, u32::MAX, Cursor::Overlapping)
+            .await?;
+        if end == WalkEnd::ShortPage {
+            Ok(orders)
+        } else {
+            Err(Error::Incomplete {
+                fetched: orders.len(),
+            })
+        }
     }
 
     /// Fetch closed orders, newest first, following pagination until Alpaca
@@ -402,6 +449,20 @@ impl AlpacaClient {
         page_size: u32,
         max_pages: u32,
     ) -> Result<(Vec<Order>, bool)> {
+        let (orders, end) = self
+            .walk_orders("closed", page_size, max_pages, Cursor::Exclusive)
+            .await?;
+        Ok((orders, end == WalkEnd::PageCap))
+    }
+
+    /// Page through `/orders` with `status`, newest first, de-duplicated by id.
+    async fn walk_orders(
+        &self,
+        status: &str,
+        page_size: u32,
+        max_pages: u32,
+        cursor: Cursor,
+    ) -> Result<(Vec<Order>, WalkEnd)> {
         let limit = page_size.to_string();
         let mut orders: Vec<Order> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -409,7 +470,7 @@ impl AlpacaClient {
 
         for _ in 0..max_pages {
             let mut query = vec![
-                ("status", "closed"),
+                ("status", status),
                 ("direction", "desc"),
                 ("limit", limit.as_str()),
             ];
@@ -421,10 +482,14 @@ impl AlpacaClient {
                 .await?;
 
             let full = page.len() >= page_size as usize;
-            let oldest = page
+            let next = page
                 .iter()
-                .filter_map(|o| o.submitted_at.clone())
-                .next_back();
+                .filter_map(|o| o.submitted_at.as_deref())
+                .next_back()
+                .map(|oldest| match cursor {
+                    Cursor::Exclusive => oldest.to_owned(),
+                    Cursor::Overlapping => just_after(oldest),
+                });
             let before = orders.len();
             for order in page {
                 if seen.insert(order.id) {
@@ -432,17 +497,17 @@ impl AlpacaClient {
                 }
             }
             if !full {
-                return Ok((orders, false));
+                return Ok((orders, WalkEnd::ShortPage));
             }
             // A full page that moved the cursor nowhere would loop forever.
-            match oldest {
-                Some(o) if orders.len() > before && until.as_deref() != Some(o.as_str()) => {
-                    until = Some(o)
+            match next {
+                Some(next) if orders.len() > before && until.as_ref() != Some(&next) => {
+                    until = Some(next)
                 }
-                _ => return Ok((orders, false)),
+                _ => return Ok((orders, WalkEnd::Stuck)),
             }
         }
-        Ok((orders, true))
+        Ok((orders, WalkEnd::PageCap))
     }
 
     /// Submit a new order (`POST /orders`).
@@ -2045,6 +2110,131 @@ mod tests {
         let (orders, _) = client.get_closed_orders(2, 10).await.unwrap();
         let ids: Vec<_> = orders.iter().map(|o| o.id).collect();
         assert_eq!(ids, ["o3", "o2", "o1"].map(OrderId::from_name));
+    }
+
+    // ── get_orders (pagination) ───────────────────────────────────────────
+
+    /// Orders `first..first + count`, newest first, one second apart.
+    fn order_run(first: usize, count: usize) -> Vec<serde_json::Value> {
+        (first..first + count)
+            .map(|i| closed_order(&format!("o{i}"), &run_time(i)))
+            .collect()
+    }
+
+    fn run_time(i: usize) -> String {
+        let secs = 3_000 - i;
+        format!("2026-03-01T10:{:02}:{:02}Z", secs / 60, secs % 60)
+    }
+
+    /// Mount one `get_orders` page, matched on the `until` it is asked with.
+    async fn mount_page(server: &MockServer, until: Option<String>, body: Vec<serde_json::Value>) {
+        let mock = Mock::given(method("GET"))
+            .and(path("/orders"))
+            .and(wiremock::matchers::query_param("status", "open"))
+            .and(wiremock::matchers::query_param("direction", "desc"))
+            .and(wiremock::matchers::query_param("limit", "500"));
+        let mock = match until {
+            Some(u) => mock.and(wiremock::matchers::query_param("until", u)),
+            None => mock.and(wiremock::matchers::query_param_is_missing("until")),
+        };
+        mock.respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    /// `run_time(i)` plus the microsecond that makes the next page overlap.
+    fn just_after_run_time(i: usize) -> String {
+        run_time(i).replace('Z', ".000001Z")
+    }
+
+    #[tokio::test]
+    async fn get_orders_reads_every_page() {
+        let server = MockServer::start().await;
+        mount_page(&server, None, order_run(0, 500)).await;
+        // The overlap brings back the last order of the first page.
+        mount_page(&server, Some(just_after_run_time(499)), order_run(499, 4)).await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let orders = client.get_orders("open").await.unwrap();
+
+        let ids: Vec<_> = orders.iter().map(|o| o.id).collect();
+        let expected: Vec<_> = (0..503)
+            .map(|i| OrderId::from_name(&format!("o{i}")))
+            .collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[tokio::test]
+    async fn get_orders_keeps_orders_submitted_at_the_same_instant_across_pages() {
+        let server = MockServer::start().await;
+        mount_page(&server, None, order_run(0, 500)).await;
+        // Submitted together with o499, but past the end of the first page.
+        let mut second = order_run(499, 1);
+        second.push(closed_order("twin", &run_time(499)));
+        mount_page(&server, Some(just_after_run_time(499)), second).await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let orders = client.get_orders("open").await.unwrap();
+
+        assert_eq!(orders.len(), 501);
+        assert_eq!(orders[500].id, OrderId::from_name("twin"));
+    }
+
+    #[tokio::test]
+    async fn get_orders_errors_rather_than_returning_part_of_the_list() {
+        let server = MockServer::start().await;
+        // The same full page whatever is asked: the end can never be reached.
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(order_run(0, 500)))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let err = client.get_orders("open").await.unwrap_err();
+
+        assert!(matches!(err, Error::Incomplete { fetched: 500 }), "{err:?}");
+        assert!(!err.is_transient());
+        assert_eq!(err.status(), None);
+        assert_eq!(
+            err.to_string(),
+            "incomplete list: could not read past 500 orders"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn get_orders_fails_when_a_later_page_fails() {
+        let server = MockServer::start().await;
+        mount_page(&server, None, order_run(0, 500)).await;
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .and(wiremock::matchers::query_param(
+                "until",
+                just_after_run_time(499),
+            ))
+            .respond_with(ResponseTemplate::new(422).set_body_json(json!({"message": "bad"})))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let err = client.get_orders("open").await.unwrap_err();
+
+        assert_eq!(err.status(), Some(422));
+    }
+
+    #[test]
+    fn just_after_adds_a_microsecond_and_keeps_finer_digits() {
+        assert_eq!(
+            just_after("2026-03-01T10:00:00Z"),
+            "2026-03-01T10:00:00.000001Z"
+        );
+        assert_eq!(
+            just_after("2026-03-01T10:00:00.123456789Z"),
+            "2026-03-01T10:00:00.123457789Z"
+        );
+        assert_eq!(just_after("not a time"), "not a time");
     }
 
     #[tokio::test]
