@@ -14,9 +14,9 @@ use crate::error::{error_message, Error, Result};
 use crate::prefs::ProxySection;
 use crate::retry::{parse_retry_after, random_u64, RetryPolicy};
 use crate::types::{
-    AccountInfo, Asset, BarsResponse, HistoricalBar, HistoricalBarsResponse, MarketClock,
-    MinuteBar, NewsArticle, NewsResponse, Order, OrderId, OrderRequest, PortfolioHistory, Position,
-    Snapshot, Watchlist, WatchlistId, WatchlistSummary,
+    AccountInfo, Adjustment, Asset, BarsResponse, HistoricalBar, HistoricalBarsResponse,
+    MarketClock, MinuteBar, NewsArticle, NewsResponse, Order, OrderId, OrderRequest,
+    PortfolioHistory, Position, Snapshot, Watchlist, WatchlistId, WatchlistSummary,
 };
 
 /// The most orders `GET /orders` returns in one page.
@@ -797,6 +797,9 @@ impl AlpacaClient {
     /// at the given `timeframe` (e.g. `"1Min"`, `"5Min"`, `"1Hour"`, `"1Day"`).
     ///
     /// Handles pagination automatically and returns all bars in chronological order.
+    ///
+    /// Prices are unadjusted, so a series jumps at a stock split; see
+    /// [`get_historical_bars_adjusted`](Self::get_historical_bars_adjusted).
     pub async fn get_historical_bars(
         &self,
         symbol: &str,
@@ -804,6 +807,30 @@ impl AlpacaClient {
         start: &str,
         end: &str,
     ) -> Result<Vec<HistoricalBar>> {
+        self.get_historical_bars_adjusted(symbol, timeframe, start, end, &[])
+            .await
+    }
+
+    /// [`get_historical_bars`](Self::get_historical_bars), adjusted for the
+    /// corporate actions in `adjustments`.
+    ///
+    /// Several can be combined, such as `[Adjustment::Split,
+    /// Adjustment::Dividend]`. Pass [`Adjustment::All`] or [`Adjustment::Raw`]
+    /// on its own: Alpaca does not document them combined with others. An empty
+    /// slice leaves the bars unadjusted.
+    pub async fn get_historical_bars_adjusted(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        start: &str,
+        end: &str,
+        adjustments: &[Adjustment],
+    ) -> Result<Vec<HistoricalBar>> {
+        let adjustment = adjustments
+            .iter()
+            .map(Adjustment::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
         let mut all_bars: Vec<HistoricalBar> = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
@@ -813,6 +840,9 @@ impl AlpacaClient {
                 ("end", end.to_string()),
                 ("limit", "1000".to_string()),
             ];
+            if !adjustment.is_empty() {
+                params.push(("adjustment", adjustment.clone()));
+            }
             self.add_feed(&mut params);
             if let Some(ref token) = page_token {
                 params.push(("page_token", token.clone()));
@@ -1659,6 +1689,89 @@ mod tests {
             "vw": close + 0.5,
             "n": 500u64
         })
+    }
+
+    // ── bar adjustment ────────────────────────────────────────────────────
+
+    #[test]
+    fn adjustments_use_alpacas_spellings() {
+        let all = [
+            Adjustment::Raw,
+            Adjustment::Split,
+            Adjustment::Dividend,
+            Adjustment::SpinOff,
+            Adjustment::All,
+        ];
+        assert_eq!(
+            all.map(|a| a.as_str()),
+            ["raw", "split", "dividend", "spin-off", "all"]
+        );
+    }
+
+    /// The `adjustment` parameter of every request the server received.
+    async fn adjustments_sent(server: &MockServer) -> Vec<Option<String>> {
+        let requests = server.received_requests().await.unwrap();
+        requests
+            .iter()
+            .map(|r| {
+                r.url
+                    .query_pairs()
+                    .find(|(k, _)| k == "adjustment")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .collect()
+    }
+
+    async fn bars_server() -> (MockServer, AlpacaClient) {
+        let server = MockServer::start().await;
+        // A first page with a token, then a last page.
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"bars": [], "next_page_token": "more"})),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"bars": []})))
+            .mount(&server)
+            .await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        (server, client)
+    }
+
+    #[tokio::test]
+    async fn adjusted_bars_send_the_combined_value_on_every_page() {
+        let (server, client) = bars_server().await;
+        client
+            .get_historical_bars_adjusted(
+                "AAPL",
+                "1Day",
+                "2024-01-02",
+                "2024-01-03",
+                &[Adjustment::Split, Adjustment::Dividend],
+            )
+            .await
+            .unwrap();
+
+        let expected = Some("split,dividend".to_string());
+        assert_eq!(
+            adjustments_sent(&server).await,
+            [expected.clone(), expected]
+        );
+    }
+
+    #[tokio::test]
+    async fn unadjusted_bars_send_no_adjustment() {
+        let (server, client) = bars_server().await;
+        client
+            .get_historical_bars("AAPL", "1Day", "2024-01-02", "2024-01-03")
+            .await
+            .unwrap();
+
+        assert_eq!(adjustments_sent(&server).await, [None, None]);
     }
 
     #[tokio::test]

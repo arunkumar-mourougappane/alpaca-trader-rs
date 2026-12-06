@@ -1550,6 +1550,39 @@ pub struct NewsResponse {
     pub news: Vec<NewsArticle>,
 }
 
+/// A corporate action to adjust historical bars for, so that a series does not
+/// jump where one happened. See
+/// [`AlpacaClient::get_historical_bars_adjusted`].
+///
+/// [`AlpacaClient::get_historical_bars_adjusted`]: crate::client::AlpacaClient::get_historical_bars_adjusted
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Adjustment {
+    /// No adjustment: prices as they traded. Alpaca's default.
+    Raw,
+    /// Forward and reverse stock splits, in price and volume.
+    Split,
+    /// Cash dividends.
+    Dividend,
+    /// Spin-offs.
+    SpinOff,
+    /// Splits, dividends and spin-offs.
+    All,
+}
+
+impl Adjustment {
+    /// The value Alpaca expects in the `adjustment` query parameter.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Adjustment::Raw => "raw",
+            Adjustment::Split => "split",
+            Adjustment::Dividend => "dividend",
+            Adjustment::SpinOff => "spin-off",
+            Adjustment::All => "all",
+        }
+    }
+}
+
 /// One full OHLCV bar returned by the historical bars endpoint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoricalBar {
