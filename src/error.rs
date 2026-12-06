@@ -36,10 +36,17 @@ pub enum Error {
         /// The message Alpaca returned, or the start of the response body.
         message: String,
     },
-    /// The request never completed: DNS, connection, TLS, timeout or a body
-    /// that could not be read.
+    /// The request never completed: DNS, connection, TLS or a body that could
+    /// not be read.
     #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
+    Network(#[source] reqwest::Error),
+    /// The server did not answer within the client's
+    /// [`Timeouts`](crate::client::Timeouts).
+    ///
+    /// The server may still have acted on the request. After a timed-out order
+    /// submission, check the open and closed orders before submitting again.
+    #[error("request timed out: {0}")]
+    Timeout(#[source] reqwest::Error),
     /// The response was a success but not the JSON the client expected.
     #[error("could not decode the response from {endpoint}: {source}")]
     Decode {
@@ -55,6 +62,16 @@ pub enum Error {
     Config(String),
 }
 
+impl From<reqwest::Error> for Error {
+    fn from(source: reqwest::Error) -> Self {
+        if source.is_timeout() {
+            Self::Timeout(source)
+        } else {
+            Self::Network(source)
+        }
+    }
+}
+
 impl Error {
     /// The HTTP status behind this error, when there was a response.
     pub fn status(&self) -> Option<u16> {
@@ -66,11 +83,14 @@ impl Error {
     }
 
     /// `true` for failures that may succeed if tried again later: rate
-    /// limiting, a server error, or a network failure. Authentication and
-    /// rejected requests will not.
+    /// limiting, a server error, a network failure or a timeout.
+    /// Authentication and rejected requests will not.
+    ///
+    /// This does not mean that repeating the request is safe: an order whose
+    /// submission failed this way may already have been accepted.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::RateLimited { .. } | Self::Network(_) => true,
+            Self::RateLimited { .. } | Self::Network(_) | Self::Timeout(_) => true,
             Self::Api { status, .. } => *status >= 500,
             _ => false,
         }

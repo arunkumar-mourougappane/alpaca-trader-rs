@@ -1,10 +1,15 @@
 use alpaca_trader_rs::{
-    client::AlpacaClient,
+    client::{AlpacaClient, Timeouts},
     config::{AlpacaConfig, AlpacaEnv},
+    error::Error,
+    prefs::ProxySection,
+    retry::RetryPolicy,
     types::{OrderId, OrderRequest, WatchlistId},
 };
 use rust_decimal_macros::dec;
 use serde_json::json;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wiremock::{
     matchers::{header, method, path, query_param},
     Mock, MockServer, ResponseTemplate,
@@ -740,4 +745,187 @@ async fn get_news_server_error_is_an_error() {
 
     let client = AlpacaClient::new(test_config(server.uri()));
     assert!(client.get_news("AAPL", 10).await.is_err());
+}
+
+// ── Timeouts ─────────────────────────────────────────────────────────────────
+
+/// Short enough to keep the tests quick, long enough for a local reply.
+const SHORT: Timeouts = Timeouts {
+    connect: Duration::from_millis(500),
+    request: Duration::from_millis(500),
+};
+
+fn fast_retries() -> RetryPolicy {
+    RetryPolicy {
+        base_delay: Duration::from_millis(1),
+        ..RetryPolicy::default()
+    }
+}
+
+fn short_client(base_url: String) -> AlpacaClient {
+    AlpacaClient::new(test_config(base_url))
+        .with_retry_policy(fast_retries())
+        .with_timeouts(SHORT)
+        .unwrap()
+}
+
+fn stalled() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_delay(Duration::from_secs(5))
+}
+
+async fn requests_seen(server: &MockServer) -> usize {
+    server.received_requests().await.unwrap().len()
+}
+
+#[test]
+fn default_timeouts_are_finite() {
+    let t = Timeouts::default();
+    assert_eq!(t.connect, Duration::from_secs(10));
+    assert_eq!(t.request, Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn a_stalled_get_is_retried_then_reported_as_a_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(stalled())
+        .mount(&server)
+        .await;
+
+    let err = short_client(server.uri()).get_account().await.unwrap_err();
+
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    assert!(err.is_transient());
+    assert_eq!(err.status(), None);
+    assert!(std::error::Error::source(&err).is_some());
+    assert!(err.to_string().starts_with("request timed out"), "{err}");
+    assert_eq!(requests_seen(&server).await, 3);
+}
+
+#[tokio::test]
+async fn a_get_that_stalls_once_succeeds_on_retry() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(stalled())
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(account_json()))
+        .mount(&server)
+        .await;
+
+    short_client(server.uri()).get_account().await.unwrap();
+
+    assert_eq!(requests_seen(&server).await, 2);
+}
+
+#[tokio::test]
+async fn a_timed_out_order_submission_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/orders"))
+        .respond_with(stalled())
+        .mount(&server)
+        .await;
+    let order = OrderRequest {
+        symbol: "AAPL".into(),
+        qty: Some(dec!(1)),
+        side: "buy".into(),
+        order_type: "market".into(),
+        time_in_force: "day".into(),
+        ..Default::default()
+    };
+
+    let err = short_client(server.uri())
+        .submit_order(&order)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    assert_eq!(requests_seen(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_timed_out_cancel_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(stalled())
+        .mount(&server)
+        .await;
+
+    let err = short_client(server.uri())
+        .cancel_order(OrderId::from_name("order-1"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    assert_eq!(requests_seen(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_body_that_stalls_is_a_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let _ = tcp.read(&mut [0u8; 1024]).await;
+        tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let client = short_client(url).with_retry_policy(RetryPolicy::none());
+
+    let err = client.get_account().await.unwrap_err();
+
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_stalled_tls_handshake_hits_the_connect_timeout() {
+    // Connections queue on the listener but nothing ever answers them.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let client = AlpacaClient::new(test_config(url))
+        .with_retry_policy(RetryPolicy::none())
+        .with_timeouts(Timeouts {
+            connect: Duration::from_millis(250),
+            request: Duration::from_secs(60),
+        })
+        .unwrap();
+
+    let err = tokio::time::timeout(Duration::from_secs(5), client.get_account())
+        .await
+        .expect("the connect timeout should fire first")
+        .unwrap_err();
+
+    match err {
+        Error::Timeout(source) => assert!(source.is_connect(), "{source:?}"),
+        other => unreachable!("expected a timeout, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn with_timeouts_keeps_the_proxy() {
+    let proxy = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(account_json()))
+        .mount(&proxy)
+        .await;
+    let prefs = ProxySection {
+        http: Some(proxy.uri()),
+        ..ProxySection::default()
+    };
+
+    AlpacaClient::with_proxy(test_config("http://alpaca.test".into()), &prefs)
+        .unwrap()
+        .with_timeouts(Timeouts::default())
+        .unwrap()
+        .get_account()
+        .await
+        .unwrap();
+
+    assert_eq!(requests_seen(&proxy).await, 1);
 }

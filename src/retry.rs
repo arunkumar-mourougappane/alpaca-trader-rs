@@ -5,18 +5,20 @@ use std::time::Duration;
 
 /// How many times, and how patiently, a request is retried.
 ///
-/// A request is retried only for HTTP 429 and 5xx responses. A 429 waits for
-/// the server's `Retry-After`; a 5xx waits an exponentially growing, jittered
-/// delay. Authentication failures and rejected requests are never retried.
+/// A request is retried for HTTP 429 and 5xx responses, and a `GET` also when
+/// it times out. A 429 waits for the server's `Retry-After`; a 5xx or a timeout
+/// waits an exponentially growing, jittered delay. Authentication failures and
+/// rejected requests are never retried.
 ///
 /// `POST` requests are retried on 429 only. A 429 means the request was not
-/// processed, but a 5xx may have been, and retrying an order submission could
-/// place it twice.
+/// processed, but after a 5xx or a timeout it may have been, and retrying an
+/// order submission could place it twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     /// Total attempts including the first; `1` disables retrying.
     pub max_attempts: u32,
-    /// Delay before the first retry of a 5xx; doubled for each one after.
+    /// Delay before the first retry of a 5xx or a timeout; doubled for each one
+    /// after.
     pub base_delay: Duration,
     /// The longest any single wait may be, including a `Retry-After` from the
     /// server, so a bad header cannot stall a caller for minutes.
