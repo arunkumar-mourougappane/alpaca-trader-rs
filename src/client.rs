@@ -104,7 +104,9 @@ fn status_error(
 ) -> Error {
     match status {
         StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { retry_after },
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::Auth {
+        // Not 403: Alpaca answers it for refusals such as insufficient buying
+        // power, and rejects bad credentials with 401.
+        StatusCode::UNAUTHORIZED => Error::Auth {
             status: status.as_u16(),
             message: error_message(body, status),
         },
@@ -2363,10 +2365,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_403_is_an_auth_error_too_but_keeps_its_own_status() {
-        let (_s, c) = failing_client(alpaca_error(403, "forbidden.")).await;
-        let err = c.get_positions().await.unwrap_err();
-        assert!(matches!(err, Error::Auth { status: 403, .. }), "{err:?}");
+    async fn a_refused_order_is_an_api_error_not_an_auth_failure() {
+        let body = serde_json::json!({"code": 40310000, "message": "insufficient buying power"});
+        let (_s, c) = failing_client(ResponseTemplate::new(403).set_body_json(body)).await;
+        let req = crate::types::OrderRequest {
+            symbol: "AAPL".into(),
+            side: "buy".into(),
+            order_type: "market".into(),
+            time_in_force: "day".into(),
+            ..Default::default()
+        };
+        let err = c.submit_order(&req).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Api { status: 403, message } if message == "insufficient buying power"),
+            "{err:?}"
+        );
+        assert!(!err.is_transient());
+        assert_eq!(
+            err.to_string(),
+            "Alpaca API error (HTTP 403): insufficient buying power"
+        );
     }
 
     #[tokio::test]
