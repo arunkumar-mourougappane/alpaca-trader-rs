@@ -69,9 +69,15 @@ async fn run_inner(
             _ = async {} => {}
         }
 
-        match run_once(&tx, &cancel, &config, ws_url, &rules).await {
+        let mut connected = false;
+        match run_once(&tx, &cancel, &config, ws_url, &rules, &mut connected).await {
             Ok(_) => return,
             Err(e) => {
+                // The limit and the backoff apply to consecutive failures.
+                if connected {
+                    attempt = 0;
+                    backoff = base_backoff;
+                }
                 attempt += 1;
                 if max_attempts > 0 && attempt >= max_attempts {
                     warn!(
@@ -108,17 +114,29 @@ async fn run_once(
     config: &AlpacaConfig,
     ws_url: &str,
     rules: &ProxyRules,
+    connected: &mut bool,
 ) -> anyhow::Result<()> {
-    run_once_with_timeout(tx, cancel, config, ws_url, rules, CONNECT_TIMEOUT).await
+    run_once_with_timeout(
+        tx,
+        cancel,
+        config,
+        ws_url,
+        rules,
+        connected,
+        CONNECT_TIMEOUT,
+    )
+    .await
 }
 
-/// One connection, from dial to drop.
+/// One connection, from dial to drop. Sets `connected` once the subscription is
+/// confirmed.
 async fn run_once_with_timeout(
     tx: &Sender<Event>,
     cancel: &CancellationToken,
     config: &AlpacaConfig,
     ws_url: &str,
     rules: &ProxyRules,
+    connected: &mut bool,
     connect_timeout: Duration,
 ) -> anyhow::Result<()> {
     info!(url = ws_url, "connecting to account stream");
@@ -135,6 +153,7 @@ async fn run_once_with_timeout(
             result.context("timed out connecting to account stream")??
         }
     };
+    *connected = true;
     info!("account stream subscribed to trade_updates");
     let _ = tx.send(Event::StreamConnected(StreamKind::Account)).await;
 
@@ -347,7 +366,7 @@ mod integration {
         ws_url: &str,
     ) -> anyhow::Result<()> {
         let rules = ProxyRules::direct();
-        run_once(tx, cancel, config, ws_url, &rules).await
+        run_once(tx, cancel, config, ws_url, &rules, &mut false).await
     }
 
     fn test_config() -> AlpacaConfig {
@@ -631,6 +650,7 @@ mod integration {
             let cancel = CancellationToken::new();
             let rules = ProxyRules::direct();
             let config = test_config();
+            let mut connected = false;
             let result = tokio::time::timeout(
                 Duration::from_secs(3),
                 run_once_with_timeout(
@@ -639,6 +659,7 @@ mod integration {
                     &config,
                     &url,
                     &rules,
+                    &mut connected,
                     Duration::from_millis(100),
                 ),
             )
@@ -647,6 +668,7 @@ mod integration {
 
             let err = result.expect_err("should fail").to_string();
             assert!(err.contains("timed out"), "{err}");
+            assert!(!connected);
             assert!(rx.try_recv().is_err(), "must not report connected");
         }
     }
@@ -660,6 +682,7 @@ mod integration {
         let cancel = CancellationToken::new();
         let rules = ProxyRules::direct();
         let config = test_config();
+        let mut connected = false;
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             run_once_with_timeout(
@@ -668,6 +691,7 @@ mod integration {
                 &config,
                 &url,
                 &rules,
+                &mut connected,
                 Duration::from_millis(100),
             ),
         )
@@ -676,6 +700,94 @@ mod integration {
 
         let err = result.expect_err("should fail").to_string();
         assert!(err.contains("timed out"), "{err}");
+        assert!(!connected);
+    }
+
+    #[tokio::test]
+    async fn account_run_successful_connection_resets_retry_count() {
+        let (listener, url) = bind_local().await;
+
+        // Two connections that succeed and then drop.
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                for reply in [AUTHORIZED, LISTENING] {
+                    let _ = ws.next().await;
+                    ws.send(Message::Text(reply.into())).await.unwrap();
+                }
+                let _ = ws.close(None).await;
+            }
+            // Keep the listener open so the third attempt is not refused.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let mut prefs = hermetic_prefs();
+        prefs.stream.reconnect_max_attempts = 2;
+        prefs.stream.reconnect_backoff_base_ms = 10;
+
+        let (tx, mut rx) = mpsc::channel(32);
+        let cancel = CancellationToken::new();
+        let cancel2 = cancel.clone();
+        tokio::spawn(async move {
+            run_inner(tx, cancel2, test_config(), &url, prefs).await;
+        });
+
+        let mut attempts = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while attempts.len() < 2 {
+                match rx.recv().await.expect("channel closed") {
+                    Event::StreamReconnecting { attempt, .. } => attempts.push(attempt),
+                    Event::StreamDisconnected(_) => panic!("gave up after a good connection"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("should reconnect twice");
+
+        cancel.cancel();
+        assert_eq!(attempts, [1, 1]);
+    }
+
+    #[tokio::test]
+    async fn account_run_rejected_logins_still_give_up() {
+        let (listener, url) = bind_local().await;
+
+        tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                let _ = ws.next().await;
+                ws.send(Message::Text(
+                    r#"{"stream":"authorization","data":{"status":"unauthorized"}}"#.into(),
+                ))
+                .await
+                .unwrap();
+                let _ = ws.close(None).await;
+            }
+        });
+
+        let mut prefs = hermetic_prefs();
+        prefs.stream.reconnect_max_attempts = 2;
+        prefs.stream.reconnect_backoff_base_ms = 10;
+
+        let (tx, mut rx) = mpsc::channel(32);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_inner(tx, CancellationToken::new(), test_config(), &url, prefs),
+        )
+        .await
+        .expect("should give up");
+
+        let events: Vec<Event> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Event::StreamReconnecting { attempt: 1, .. },
+                Event::StreamDisconnected(StreamKind::Account),
+            ]
+        ));
     }
 
     #[tokio::test]
