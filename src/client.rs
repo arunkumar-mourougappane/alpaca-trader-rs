@@ -1,5 +1,6 @@
 //! Async HTTP client wrapping the Alpaca Markets REST API.
 use std::collections::HashMap;
+use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, StatusCode};
@@ -19,6 +20,28 @@ use crate::types::{
 /// No query string.
 const NO_QUERY: &[(&str, &str)] = &[];
 
+/// How long [`AlpacaClient`] waits before giving up on a request.
+///
+/// Both limits apply to each attempt, so a retried call can take several times
+/// as long. Exceeding either one is an [`Error::Timeout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// Limit on opening the connection, including the TLS handshake.
+    pub connect: Duration,
+    /// Limit on the whole request, from connecting to reading the last byte of
+    /// the response.
+    pub request: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            request: Duration::from_secs(30),
+        }
+    }
+}
+
 /// Async HTTP client for the Alpaca Markets REST API.
 ///
 /// All methods require valid credentials in the [`AlpacaConfig`] provided at
@@ -29,13 +52,18 @@ const NO_QUERY: &[(&str, &str)] = &[];
 /// typed [`Error`], so callers can tell a rejected request from a network
 /// failure without parsing a message.
 ///
-/// Requests answered with HTTP 429 or 5xx are retried with backoff, three
-/// attempts by default; see [`RetryPolicy`] and
+/// Requests answered with HTTP 429 or 5xx, and `GET` requests that time out,
+/// are retried with backoff, three attempts by default; see [`RetryPolicy`] and
 /// [`AlpacaClient::with_retry_policy`].
+///
+/// Requests give up after the limits in [`Timeouts`]; see
+/// [`AlpacaClient::with_timeouts`].
 pub struct AlpacaClient {
     http: reqwest::Client,
     config: AlpacaConfig,
     retry: RetryPolicy,
+    /// Kept so that [`AlpacaClient::with_timeouts`] can rebuild `http`.
+    proxy: Option<reqwest::Proxy>,
 }
 
 /// Build the proxy described by the `[proxy]` preferences, if any.
@@ -52,6 +80,19 @@ fn proxy_from_prefs(cfg: &ProxySection) -> Result<Option<reqwest::Proxy>> {
         .map_err(|_| Error::Config("invalid proxy URL in preferences".into()))?;
     let no_proxy = non_empty(&cfg.no_proxy).and_then(|list| reqwest::NoProxy::from_string(&list));
     Ok(Some(proxy.no_proxy(no_proxy)))
+}
+
+/// The HTTP client, through `proxy` when there is one.
+fn build_http(proxy: Option<reqwest::Proxy>, timeouts: Timeouts) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(timeouts.connect)
+        .timeout(timeouts.request);
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder
+        .build()
+        .map_err(|e| Error::Config(format!("failed to build HTTP client: {e}")))
 }
 
 /// The error for a non-success `status`, from the response `body` and its
@@ -88,12 +129,28 @@ impl AlpacaClient {
     ///
     /// Uses reqwest's defaults, so `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
     /// are honoured. Use [`AlpacaClient::with_proxy`] to apply saved preferences.
+    ///
+    /// # Panics
+    ///
+    /// If the TLS backend cannot be initialised, as `reqwest::Client::new` does.
     pub fn new(config: AlpacaConfig) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: build_http(None, Timeouts::default()).expect("failed to build HTTP client"),
             config,
             retry: RetryPolicy::default(),
+            proxy: None,
         }
+    }
+
+    /// Replace the default [`Timeouts`], consuming and returning `self`. The
+    /// proxy and retry policy are kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if the HTTP client cannot be rebuilt.
+    pub fn with_timeouts(mut self, timeouts: Timeouts) -> Result<Self> {
+        self.http = build_http(self.proxy.clone(), timeouts)?;
+        Ok(self)
     }
 
     /// Replace the retry policy, consuming and returning `self`.
@@ -114,16 +171,12 @@ impl AlpacaClient {
     /// [`Error::Config`] if the configured proxy URL is invalid, rather than
     /// silently connecting directly, or the HTTP client cannot be built.
     pub fn with_proxy(config: AlpacaConfig, proxy: &ProxySection) -> Result<Self> {
-        let mut builder = reqwest::Client::builder();
-        if let Some(p) = proxy_from_prefs(proxy)? {
-            builder = builder.proxy(p);
-        }
+        let proxy = proxy_from_prefs(proxy)?;
         Ok(Self {
-            http: builder
-                .build()
-                .map_err(|e| Error::Config(format!("failed to build HTTP client: {e}")))?,
+            http: build_http(proxy.clone(), Timeouts::default())?,
             config,
             retry: RetryPolicy::default(),
+            proxy,
         })
     }
 
@@ -162,9 +215,11 @@ impl AlpacaClient {
 
     /// How long to wait before retrying after `err`, or `None` to give up.
     ///
-    /// `retry` counts the retries already made. Only a 429 or a 5xx is retried,
-    /// and a `POST` only on 429: a 5xx may have been processed, and repeating
-    /// an order submission could place it twice.
+    /// `retry` counts the retries already made. A 429, a 5xx or a timeout is
+    /// retried. A `POST` is retried only on 429: after a 5xx or a timeout it may
+    /// have been processed, and repeating an order submission could place it
+    /// twice. A timeout is retried only for a `GET`, since a `DELETE` that did
+    /// succeed would fail the second time.
     fn retry_delay(
         &self,
         method: &Method,
@@ -180,6 +235,9 @@ impl AlpacaClient {
                 Some(self.retry.delay(retry, *retry_after, random))
             }
             Error::Api { status, .. } if *status >= 500 && *method != Method::POST => {
+                Some(self.retry.delay(retry, None, random))
+            }
+            Error::Timeout(_) if *method == Method::GET => {
                 Some(self.retry.delay(retry, None, random))
             }
             _ => None,
