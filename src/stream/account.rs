@@ -532,18 +532,25 @@ mod integration {
     }
 
     /// Runs `run_once` against a server that answers each request with the next
-    /// reply, then closes. Returns the error and the events emitted.
+    /// reply, then closes. With no replies it reads the first request and
+    /// closes. Returns the error and the events emitted.
     async fn run_once_against(replies: &'static [&'static str]) -> (String, Vec<Event>) {
         let (listener, url) = bind_local().await;
 
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = accept_async(tcp).await.unwrap();
             for reply in replies {
                 let _ = ws.next().await;
                 ws.send(Message::Binary((*reply).into())).await.unwrap();
             }
+            // Closing with a request still unread would reset the connection
+            // instead of closing it.
+            if replies.is_empty() {
+                let _ = ws.next().await;
+            }
             let _ = ws.close(None).await;
+            while let Some(Ok(_)) = ws.next().await {}
         });
 
         let (tx, mut rx) = mpsc::channel(16);
@@ -555,6 +562,8 @@ mod integration {
         )
         .await
         .expect("run_once should return");
+
+        server.await.unwrap();
 
         let events = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         (result.expect_err("should fail").to_string(), events)
@@ -599,7 +608,7 @@ mod integration {
     #[tokio::test]
     async fn account_run_once_closed_before_auth_reply_returns_err() {
         let (err, events) = run_once_against(&[]).await;
-        assert!(err.contains("during handshake"), "{err}");
+        assert!(err.contains("closed during handshake"), "{err}");
         assert!(events.is_empty(), "must not report connected");
     }
 
