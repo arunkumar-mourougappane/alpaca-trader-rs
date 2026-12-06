@@ -740,6 +740,53 @@ mod integration {
     }
 
     #[tokio::test]
+    async fn market_run_rejected_logins_still_give_up() {
+        let (listener, url) = bind_local().await;
+
+        tokio::spawn(async move {
+            loop {
+                let mut ws = serve_handshake(&listener, &[WELCOME]).await;
+                let _ = ws.next().await; // consume auth
+                ws.send(Message::Text(
+                    r#"[{"T":"error","code":402,"msg":"auth failed"}]"#.into(),
+                ))
+                .await
+                .unwrap();
+                let _ = ws.close(None).await;
+            }
+        });
+
+        let mut prefs = hermetic_prefs();
+        prefs.stream.reconnect_max_attempts = 2;
+        prefs.stream.reconnect_backoff_base_ms = 10;
+
+        let (tx, mut rx) = mpsc::channel(32);
+        let (_sym_tx, sym_rx) = watch::channel(vec!["AAPL".to_string()]);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_inner(
+                tx,
+                CancellationToken::new(),
+                test_config(),
+                sym_rx,
+                &url,
+                prefs,
+            ),
+        )
+        .await
+        .expect("should give up");
+
+        let events: Vec<Event> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Event::StreamReconnecting { attempt: 1, .. },
+                Event::StreamDisconnected(StreamKind::Market),
+            ]
+        ));
+    }
+
+    #[tokio::test]
     async fn market_run_once_exits_cleanly_on_cancellation() {
         let (listener, url) = bind_local().await;
         let cancel = CancellationToken::new();
