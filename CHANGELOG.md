@@ -7,6 +7,42 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
+## [1.2.0] — 2026-12-05
+
+A reliability release: the account stream now works on paper, requests and stream connections can no longer hang, and order listing returns everything. The library gains order lookup by your own ID and adjusted historical bars. **Several behaviours change for library users**; read *Changed (library API)* before upgrading.
+
+### Added
+
+- **`client_order_id`** (#259, #266) — `OrderRequest::client_order_id`, `Order::client_order_id` and `AlpacaClient::get_order_by_client_order_id`, so a submission that failed without an answer can be checked before it is sent again.
+- **Adjusted historical bars** (#262, #270) — `AlpacaClient::get_historical_bars_adjusted` takes `types::Adjustment` values: `Raw`, `Split`, `Dividend`, `SpinOff` and `All`. `get_historical_bars` still returns raw prices.
+- **Request timeouts** (#258, #265) — `client::Timeouts` (10s to connect, 30s per request by default) and `AlpacaClient::with_timeouts`.
+
+### Fixed
+
+- **Paper trade updates were dropped** (#256, #263) — the paper endpoint sends them as binary frames, which were ignored, so the stream showed as connected and reported nothing.
+- **A rejected login looked like success** (#257, #264) — the account stream now requires an `authorized` reply and a `listening` acknowledgement.
+- **Streams could stall for ever** (#264, #266) — each attempt on either stream now has 30 seconds to connect and log in, and a socket that closes during the handshake is a failure.
+- **`reconnect_max_attempts` counted a whole session** (#264, #266) — a good connection now resets the retry count and backoff, so the limit applies to consecutive failures. A server that accepts the login and drops at once is therefore retried indefinitely, at the base backoff.
+- **REST requests could hang** (#258, #265) — there was no timeout, so the retry policy never ran.
+- **A refused order read as "authentication failed"** (#260, #267) — only HTTP 401 is an authentication error now.
+- **Orders beyond the first 100 were silently missing** (#261, #269) — `get_orders` reads every page. The Orders panel shows every open order and the 100 newest closed ones, rather than the 100 newest of any status.
+
+### Changed (library API)
+
+- `types::Order` and `types::OrderRequest` have a new public field, `client_order_id`. A struct literal that lists every field no longer compiles; `OrderRequest` literals ending in `..Default::default()` are unaffected.
+- HTTP 403 is `Error::Api { status: 403, .. }`, no longer `Error::Auth`.
+- An expired time limit is the new `Error::Timeout`, not `Error::Network`. It counts as transient.
+- A `GET` that times out is retried under the `RetryPolicy`, so with the defaults a stalled call takes about 90 seconds to fail. `POST`, `PUT` and `DELETE` are not retried after a timeout.
+- `get_orders` returns every matching order, which for `"closed"` or `"all"` can take many requests, and returns the new `Error::Incomplete` rather than a partial list.
+
+### Internal
+
+- The log pruning test no longer fails at random on Linux (#268).
+
+[1.2.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.1.0...v1.2.0
+
+---
+
 ## [1.1.0] — 2026-12-05
 
 A small library release: `Order` now carries the price of a resting stop. The terminal app is unchanged.
