@@ -7,6 +7,7 @@
 //! [`TradeUpdate`]: crate::events::Event::TradeUpdate
 use std::time::Duration;
 
+use anyhow::Context;
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::Sender;
@@ -21,6 +22,8 @@ use crate::proxy::{connect_ws, ProxyRules};
 use crate::types::Order;
 
 const MAX_BACKOFF_SECS: u64 = 30;
+/// How long one attempt may take to connect, log in and subscribe.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Connects to the Alpaca account stream, listens for trade updates (fills,
 /// cancels, rejects), and emits `Event::TradeUpdate` on each state change.
@@ -106,15 +109,32 @@ async fn run_once(
     ws_url: &str,
     rules: &ProxyRules,
 ) -> anyhow::Result<()> {
+    run_once_with_timeout(tx, cancel, config, ws_url, rules, CONNECT_TIMEOUT).await
+}
+
+/// One connection, from dial to drop.
+async fn run_once_with_timeout(
+    tx: &Sender<Event>,
+    cancel: &CancellationToken,
+    config: &AlpacaConfig,
+    ws_url: &str,
+    rules: &ProxyRules,
+    connect_timeout: Duration,
+) -> anyhow::Result<()> {
     info!(url = ws_url, "connecting to account stream");
 
-    let ws = connect_ws(ws_url, rules).await?;
-    let (mut write, mut read) = ws.split();
-
-    tokio::select! {
+    let establish = async {
+        let ws = connect_ws(ws_url, rules).await?;
+        let (mut write, mut read) = ws.split();
+        handshake(&mut write, &mut read, config).await?;
+        anyhow::Ok((write, read))
+    };
+    let (mut write, mut read) = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
-        result = handshake(&mut write, &mut read, config) => result?,
-    }
+        result = tokio::time::timeout(connect_timeout, establish) => {
+            result.context("timed out connecting to account stream")??
+        }
+    };
     info!("account stream subscribed to trade_updates");
     let _ = tx.send(Event::StreamConnected(StreamKind::Account)).await;
 
@@ -326,7 +346,8 @@ mod integration {
         config: &AlpacaConfig,
         ws_url: &str,
     ) -> anyhow::Result<()> {
-        run_once(tx, cancel, config, ws_url, &ProxyRules::direct()).await
+        let rules = ProxyRules::direct();
+        run_once(tx, cancel, config, ws_url, &rules).await
     }
 
     fn test_config() -> AlpacaConfig {
@@ -587,6 +608,74 @@ mod integration {
             .await
             .expect("task should finish within 1s after cancellation");
         assert!(matches!(result.unwrap(), Ok(())));
+    }
+
+    #[tokio::test]
+    async fn account_run_once_times_out_without_a_reply() {
+        // Silent after the auth request, then silent after the listen request.
+        let scripts: [&'static [&'static str]; 2] = [&[], &[AUTHORIZED]];
+        for replies in scripts {
+            let (listener, url) = bind_local().await;
+
+            tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(tcp).await.unwrap();
+                for reply in replies {
+                    let _ = ws.next().await;
+                    ws.send(Message::Text((*reply).into())).await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            });
+
+            let (tx, mut rx) = mpsc::channel(16);
+            let cancel = CancellationToken::new();
+            let rules = ProxyRules::direct();
+            let config = test_config();
+            let result = tokio::time::timeout(
+                Duration::from_secs(3),
+                run_once_with_timeout(
+                    &tx,
+                    &cancel,
+                    &config,
+                    &url,
+                    &rules,
+                    Duration::from_millis(100),
+                ),
+            )
+            .await
+            .expect("run_once should give up on its own");
+
+            let err = result.expect_err("should fail").to_string();
+            assert!(err.contains("timed out"), "{err}");
+            assert!(rx.try_recv().is_err(), "must not report connected");
+        }
+    }
+
+    #[tokio::test]
+    async fn account_run_once_times_out_without_an_upgrade_response() {
+        // The listener never accepts, so the WebSocket upgrade goes unanswered.
+        let (_listener, url) = bind_local().await;
+
+        let (tx, _rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let rules = ProxyRules::direct();
+        let config = test_config();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run_once_with_timeout(
+                &tx,
+                &cancel,
+                &config,
+                &url,
+                &rules,
+                Duration::from_millis(100),
+            ),
+        )
+        .await
+        .expect("run_once should give up on its own");
+
+        let err = result.expect_err("should fail").to_string();
+        assert!(err.contains("timed out"), "{err}");
     }
 
     #[tokio::test]
