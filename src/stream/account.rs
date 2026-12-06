@@ -7,10 +7,10 @@
 //! [`TradeUpdate`]: crate::events::Event::TradeUpdate
 use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::Sender;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
@@ -111,29 +111,10 @@ async fn run_once(
     let ws = connect_ws(ws_url, rules).await?;
     let (mut write, mut read) = ws.split();
 
-    // Authenticate
-    let auth = json!({
-        "action": "auth",
-        "key": config.key,
-        "secret": config.secret
-    });
-    write.send(Message::Text(auth.to_string().into())).await?;
-
-    // Wait for auth confirmation
-    if let Some(Ok(msg)) = read.next().await {
-        let text = msg.into_text().unwrap_or_default();
-        debug!(msg = %text, "account stream auth response");
-        if !text.contains("authorized") && !text.contains("authenticated") {
-            anyhow::bail!("account stream auth failed: {text}");
-        }
+    tokio::select! {
+        _ = cancel.cancelled() => return Ok(()),
+        result = handshake(&mut write, &mut read, config) => result?,
     }
-
-    // Subscribe to trade updates
-    let listen = json!({
-        "action": "listen",
-        "data": { "streams": ["trade_updates"] }
-    });
-    write.send(Message::Text(listen.to_string().into())).await?;
     info!("account stream subscribed to trade_updates");
     let _ = tx.send(Event::StreamConnected(StreamKind::Account)).await;
 
@@ -158,6 +139,62 @@ async fn run_once(
                     Some(Ok(_)) => {}
                 }
             }
+        }
+    }
+}
+
+/// Authenticates and subscribes to `trade_updates`, returning once the server
+/// has confirmed both.
+async fn handshake(
+    write: &mut (impl Sink<Message, Error = WsError> + Unpin),
+    read: &mut (impl Stream<Item = Result<Message, WsError>> + Unpin),
+    config: &AlpacaConfig,
+) -> anyhow::Result<()> {
+    let auth = json!({
+        "action": "auth",
+        "key": config.key,
+        "secret": config.secret
+    });
+    write.send(Message::Text(auth.to_string().into())).await?;
+
+    let reply = next_reply(read).await?;
+    if reply["stream"] != "authorization" || reply["data"]["status"] != "authorized" {
+        anyhow::bail!("account stream auth failed: {reply}");
+    }
+
+    let listen = json!({
+        "action": "listen",
+        "data": { "streams": ["trade_updates"] }
+    });
+    write.send(Message::Text(listen.to_string().into())).await?;
+
+    // A refused `listen` is an `authorization` message whose status still says
+    // "authorized", so only a `listening` reply counts.
+    let reply = next_reply(read).await?;
+    let listening = reply["stream"] == "listening"
+        && reply["data"]["streams"]
+            .as_array()
+            .is_some_and(|streams| streams.iter().any(|s| s == "trade_updates"));
+    if !listening {
+        anyhow::bail!("account stream listen failed: {reply}");
+    }
+    Ok(())
+}
+
+/// Reads the next JSON message, skipping control frames.
+async fn next_reply(
+    read: &mut (impl Stream<Item = Result<Message, WsError>> + Unpin),
+) -> anyhow::Result<Value> {
+    loop {
+        match read.next().await {
+            None => anyhow::bail!("account stream closed during handshake"),
+            Some(Err(e)) => anyhow::bail!("account stream error during handshake: {e}"),
+            Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                let text = msg.into_text()?;
+                debug!(msg = %text, "account stream handshake reply");
+                return Ok(serde_json::from_str(&text)?);
+            }
+            Some(Ok(_)) => {}
         }
     }
 }
@@ -343,6 +380,7 @@ mod integration {
             .await
             .unwrap();
             let _ = ws.next().await; // consume listen
+            ws.send(Message::Text(LISTENING.into())).await.unwrap();
             ws.send(Message::Text(trade_update_json().into()))
                 .await
                 .unwrap();
@@ -393,6 +431,7 @@ mod integration {
             .await
             .unwrap();
             let _ = ws.next().await; // consume listen
+            ws.send(Message::Binary(LISTENING.into())).await.unwrap();
 
             // A frame that is not UTF-8 is skipped, not fatal.
             ws.send(Message::Binary(vec![0xff, 0xfe].into()))
@@ -452,6 +491,104 @@ mod integration {
         assert!(result.is_err(), "auth failure should return Err");
     }
 
+    /// Runs `run_once` against a server that answers each request with the next
+    /// reply, then closes. Returns the error and the events emitted.
+    async fn run_once_against(replies: &'static [&'static str]) -> (String, Vec<Event>) {
+        let (listener, url) = bind_local().await;
+
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(tcp).await.unwrap();
+            for reply in replies {
+                let _ = ws.next().await;
+                ws.send(Message::Binary((*reply).into())).await.unwrap();
+            }
+            let _ = ws.close(None).await;
+        });
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let config = test_config();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            run_once_direct(&tx, &cancel, &config, &url),
+        )
+        .await
+        .expect("run_once should return");
+
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        (result.expect_err("should fail").to_string(), events)
+    }
+
+    const AUTHORIZED: &str = r#"{"stream":"authorization","data":{"status":"authorized"}}"#;
+    const LISTENING: &str = r#"{"stream":"listening","data":{"streams":["trade_updates"]}}"#;
+
+    #[tokio::test]
+    async fn account_run_once_unauthorized_reply_returns_err() {
+        let (err, events) = run_once_against(&[
+            r#"{"stream":"authorization","data":{"action":"auth","message":"code=401, message=Unauthorized","status":"unauthorized"}}"#,
+        ])
+        .await;
+        assert!(err.contains("auth failed"), "{err}");
+        assert!(events.is_empty(), "must not report connected");
+    }
+
+    #[tokio::test]
+    async fn account_run_once_refused_listen_returns_err() {
+        // A refused `listen` carries status "authorized".
+        let (err, events) = run_once_against(&[
+            AUTHORIZED,
+            r#"{"stream":"authorization","data":{"action":"listen","message":"must authorize before listening","status":"authorized"}}"#,
+        ])
+        .await;
+        assert!(err.contains("listen failed"), "{err}");
+        assert!(events.is_empty(), "must not report connected");
+    }
+
+    #[tokio::test]
+    async fn account_run_once_listening_without_trade_updates_returns_err() {
+        let (err, events) = run_once_against(&[
+            AUTHORIZED,
+            r#"{"stream":"listening","data":{"streams":[]}}"#,
+        ])
+        .await;
+        assert!(err.contains("listen failed"), "{err}");
+        assert!(events.is_empty(), "must not report connected");
+    }
+
+    #[tokio::test]
+    async fn account_run_once_closed_before_auth_reply_returns_err() {
+        let (err, events) = run_once_against(&[]).await;
+        assert!(err.contains("during handshake"), "{err}");
+        assert!(events.is_empty(), "must not report connected");
+    }
+
+    #[tokio::test]
+    async fn account_run_once_cancels_while_awaiting_reply() {
+        let (listener, url) = bind_local().await;
+        let cancel = CancellationToken::new();
+        let cancel2 = cancel.clone();
+
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(tcp).await.unwrap();
+            let _ = ws.next().await; // consume auth, never reply
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let (tx, _rx) = mpsc::channel(16);
+        let task =
+            tokio::spawn(async move { run_once_direct(&tx, &cancel2, &test_config(), &url).await });
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        cancel.cancel();
+
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("task should finish within 1s after cancellation");
+        assert!(matches!(result.unwrap(), Ok(())));
+    }
+
     #[tokio::test]
     async fn account_run_once_exits_cleanly_on_cancellation() {
         let (listener, url) = bind_local().await;
@@ -468,6 +605,7 @@ mod integration {
             .await
             .unwrap();
             let _ = ws.next().await; // consume listen
+            ws.send(Message::Text(LISTENING.into())).await.unwrap();
             tokio::time::sleep(Duration::from_secs(10)).await;
         });
 
@@ -506,6 +644,7 @@ mod integration {
             .await
             .unwrap();
             let _ = ws.next().await; // consume listen
+            ws.send(Message::Text(LISTENING.into())).await.unwrap();
             drop(ws); // close — triggers reconnect
 
             // Second connection: authenticate and send a trade update
@@ -518,6 +657,7 @@ mod integration {
             .await
             .unwrap();
             let _ = ws2.next().await;
+            ws2.send(Message::Text(LISTENING.into())).await.unwrap();
             ws2.send(Message::Text(trade_update_json().into()))
                 .await
                 .unwrap();
