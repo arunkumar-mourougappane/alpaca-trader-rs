@@ -899,8 +899,12 @@ mod tests {
     #[test]
     fn init_with_custom_file_prunes_to_the_retention_limit() {
         let tmp = tempfile::tempdir().unwrap();
+        // Pruning orders files by creation time, not by the date in the name.
+        // Pause between writes so no two share a timestamp, as files written
+        // back to back can on Linux.
         for day in 1..=8 {
             std::fs::write(tmp.path().join(format!("app.log.2020-01-0{day}")), "old").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let settings = LogSettings {
             file: Some(tmp.path().join("app.log")),
