@@ -604,16 +604,35 @@ mod integration {
     }
 
     #[tokio::test]
+    async fn account_run_once_dropped_before_auth_reply_returns_err() {
+        let (listener, url) = bind_local().await;
+
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(tcp).await.unwrap();
+            let _ = ws.next().await; // consume auth, then drop without closing
+        });
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        let result = run_once_direct(&tx, &cancel, &test_config(), &url).await;
+
+        let err = result.expect_err("should fail").to_string();
+        assert!(err.contains("error during handshake"), "{err}");
+        assert!(rx.try_recv().is_err(), "must not report connected");
+    }
+
+    #[tokio::test]
     async fn account_run_once_cancels_while_awaiting_reply() {
         let (listener, url) = bind_local().await;
         let cancel = CancellationToken::new();
         let cancel2 = cancel.clone();
 
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = accept_async(tcp).await.unwrap();
             let _ = ws.next().await; // consume auth, never reply
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            let _ = ws.next().await; // returns once the client goes away
         });
 
         let (tx, _rx) = mpsc::channel(16);
@@ -627,6 +646,7 @@ mod integration {
             .await
             .expect("task should finish within 1s after cancellation");
         assert!(matches!(result.unwrap(), Ok(())));
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -708,7 +728,7 @@ mod integration {
         let (listener, url) = bind_local().await;
 
         // Two connections that succeed and then drop.
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             for _ in 0..2 {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let mut ws = accept_async(tcp).await.unwrap();
@@ -718,8 +738,8 @@ mod integration {
                 }
                 let _ = ws.close(None).await;
             }
-            // Keep the listener open so the third attempt is not refused.
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            // Hand the listener back so the third attempt is not refused.
+            listener
         });
 
         let mut prefs = hermetic_prefs();
@@ -729,17 +749,17 @@ mod integration {
         let (tx, mut rx) = mpsc::channel(32);
         let cancel = CancellationToken::new();
         let cancel2 = cancel.clone();
-        tokio::spawn(async move {
+        let client = tokio::spawn(async move {
             run_inner(tx, cancel2, test_config(), &url, prefs).await;
         });
 
         let mut attempts = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), async {
             while attempts.len() < 2 {
-                match rx.recv().await.expect("channel closed") {
-                    Event::StreamReconnecting { attempt, .. } => attempts.push(attempt),
-                    Event::StreamDisconnected(_) => panic!("gave up after a good connection"),
-                    _ => {}
+                // Giving up drops the sender, so `recv` returns `None`.
+                let event = rx.recv().await.expect("gave up after a good connection");
+                if let Event::StreamReconnecting { attempt, .. } = event {
+                    attempts.push(attempt);
                 }
             }
         })
@@ -748,6 +768,8 @@ mod integration {
 
         cancel.cancel();
         assert_eq!(attempts, [1, 1]);
+        client.await.unwrap();
+        drop(server.await.unwrap());
     }
 
     #[tokio::test]
