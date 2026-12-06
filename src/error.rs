@@ -61,6 +61,13 @@ pub enum Error {
         #[source]
         source: serde_json::Error,
     },
+    /// A list could not be read to its end, so none of it is returned: a full
+    /// page gave nothing to continue from.
+    #[error("incomplete list: could not read past {fetched} orders")]
+    Incomplete {
+        /// How many orders had been read.
+        fetched: usize,
+    },
     /// The client could not be set up: a credential with characters that are
     /// not valid in an HTTP header, or an invalid proxy URL.
     #[error("invalid configuration: {0}")]

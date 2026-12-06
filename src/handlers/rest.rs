@@ -1,4 +1,9 @@
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::sync::Arc;
+
+use alpaca_trader_rs::error::Result;
+use chrono::DateTime;
 
 use tokio::sync::{mpsc::Sender, Notify};
 use tokio_util::sync::CancellationToken;
@@ -7,6 +12,10 @@ use crate::app::WatchlistSelection;
 use crate::client::AlpacaClient;
 use crate::events::Event;
 use crate::prefs::AppPrefs;
+use crate::types::Order;
+
+/// How many of the newest closed orders the Orders panel shows.
+const RECENT_CLOSED_ORDERS: u32 = 100;
 
 pub async fn run(
     tx: Sender<Event>,
@@ -103,8 +112,26 @@ async fn poll_positions(client: &AlpacaClient, tx: &Sender<Event>) {
     }
 }
 
+/// Every open order and the most recently closed ones, newest first. Reading all
+/// of `"all"` would fetch the whole order history on each refresh.
+async fn fetch_orders(client: &AlpacaClient) -> Result<Vec<Order>> {
+    let open = client.get_orders("open").await?;
+    // Asked second, so an order that closes in between appears in both.
+    let (mut orders, _) = client.get_closed_orders(RECENT_CLOSED_ORDERS, 1).await?;
+    let closed: HashSet<_> = orders.iter().map(|o| o.id).collect();
+    orders.extend(open.into_iter().filter(|o| !closed.contains(&o.id)));
+    orders.sort_by_key(|o| {
+        Reverse(
+            o.submitted_at
+                .as_deref()
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok()),
+        )
+    });
+    Ok(orders)
+}
+
 async fn poll_orders(client: &AlpacaClient, tx: &Sender<Event>) {
-    match client.get_orders("all").await {
+    match fetch_orders(client).await {
         Ok(o) => {
             let _ = tx.send(Event::OrdersUpdated(o)).await;
         }
@@ -1217,5 +1244,85 @@ mod tests {
 
         cancel.cancel();
         handle.await.unwrap();
+    }
+
+    // ── orders refresh ────────────────────────────────────────────────────
+
+    fn order_body(id: &str, status: &str, submitted_at: &str) -> serde_json::Value {
+        json!({
+            "id": crate::types::fixture_uuid(id), "symbol": "AAPL", "side": "buy",
+            "order_type": "stop", "status": status, "submitted_at": submitted_at,
+            "filled_qty": "0", "time_in_force": "gtc"
+        })
+    }
+
+    async fn mount_orders(server: &MockServer, status: &str, response: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .and(wiremock::matchers::query_param("status", status))
+            .respond_with(response)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn orders_refresh_merges_open_and_recently_closed_newest_first() {
+        let server = MockServer::start().await;
+        let open = vec![
+            order_body("filled-since", "new", "2026-03-03T10:00:00Z"),
+            order_body("old-stop", "new", "2025-01-01T10:00:00Z"),
+        ];
+        let closed = vec![
+            order_body("filled-since", "filled", "2026-03-03T10:00:00Z"),
+            order_body("recent", "canceled", "2026-03-02T10:00:00.5Z"),
+        ];
+        mount_orders(
+            &server,
+            "open",
+            ResponseTemplate::new(200).set_body_json(open),
+        )
+        .await;
+        mount_orders(
+            &server,
+            "closed",
+            ResponseTemplate::new(200).set_body_json(closed),
+        )
+        .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let orders = fetch_orders(&client).await.unwrap();
+
+        let got: Vec<_> = orders.iter().map(|o| (o.id, o.status.as_str())).collect();
+        let id = crate::types::OrderId::from_name;
+        assert_eq!(
+            got,
+            [
+                // Closed between the two requests: the newer answer wins.
+                (id("filled-since"), "filled"),
+                (id("recent"), "canceled"),
+                (id("old-stop"), "new"),
+            ]
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn orders_refresh_fails_whole_when_either_request_fails() {
+        for failing in ["open", "closed"] {
+            let server = MockServer::start().await;
+            for status in ["open", "closed"] {
+                let response = if status == failing {
+                    ResponseTemplate::new(422)
+                } else {
+                    ResponseTemplate::new(200).set_body_json(Vec::<serde_json::Value>::new())
+                };
+                mount_orders(&server, status, response).await;
+            }
+
+            let client = AlpacaClient::new(test_config(server.uri()));
+            let err = fetch_orders(&client).await.unwrap_err();
+
+            assert_eq!(err.status(), Some(422), "{failing}");
+        }
     }
 }
