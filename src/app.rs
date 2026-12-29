@@ -27,6 +27,9 @@ impl WatchlistSelection {
 /// Maximum number of status messages held in the queue at once.
 const STATUS_QUEUE_CAP: usize = 5;
 
+/// The least time a message gets after the one ahead of it leaves the footer.
+const STATUS_MIN_ON_SCREEN: Duration = Duration::from_secs(2);
+
 /// Shown from startup (or an account switch) until the first refresh completes.
 pub const LOADING_STATUS: &str = "Loading…";
 
@@ -1461,15 +1464,35 @@ impl App {
 
     /// Enqueues a status message.
     ///
-    /// A persistent (no-TTL) message on screen is replaced by the new one. If
-    /// the queue is already at [`STATUS_QUEUE_CAP`], the oldest entry is
-    /// dropped from the front to make room.
-    pub fn push_status(&mut self, msg: StatusMessage) {
-        let replaces_front = self
+    /// A persistent (no-TTL) message stays until a newer one arrives, and then
+    /// for the usual display time, so an error is never dropped unread. The new
+    /// message is given time to be seen after it. "Loading…" is only a progress
+    /// note and goes at once, and a repeated persistent message moves to the
+    /// back of the queue instead of being queued twice. If the queue is at [`STATUS_QUEUE_CAP`], the oldest
+    /// entry is dropped from the front to make room.
+    pub fn push_status(&mut self, mut msg: StatusMessage) {
+        self.clear_status(LOADING_STATUS);
+        if msg.expires_at.is_none() {
+            self.clear_status(&msg.text);
+        }
+
+        let now = Instant::now();
+        let hold = self.prefs.status_ttl();
+        let ahead = self
             .status_queue
-            .front()
-            .is_some_and(|m| m.expires_at.is_none());
-        if replaces_front || self.status_queue.len() >= STATUS_QUEUE_CAP {
+            .len()
+            .checked_sub(2)
+            .and_then(|i| self.status_queue[i].expires_at);
+        if let Some(last) = self.status_queue.back_mut() {
+            let free_at = *last
+                .expires_at
+                .get_or_insert_with(|| ahead.map_or(now, |e| e.max(now)) + hold);
+            msg.expires_at = msg
+                .expires_at
+                .map(|e| e.max(free_at + STATUS_MIN_ON_SCREEN));
+        }
+
+        if self.status_queue.len() >= STATUS_QUEUE_CAP {
             self.status_queue.pop_front();
         }
         self.status_queue.push_back(msg);
