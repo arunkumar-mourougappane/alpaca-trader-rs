@@ -145,8 +145,16 @@ async fn poll_orders(client: &AlpacaClient, tx: &Sender<Event>) {
 }
 
 async fn poll_clock(client: &AlpacaClient, tx: &Sender<Event>) {
-    if let Ok(c) = client.get_clock().await {
-        let _ = tx.send(Event::ClockUpdated(c)).await;
+    match client.get_clock().await {
+        Ok(c) => {
+            let _ = tx.send(Event::ClockUpdated(c)).await;
+        }
+        Err(e) => {
+            tracing::warn!("Clock poll failed: {:#}", e);
+            let _ = tx
+                .send(Event::StatusMsg(format!("Clock error: {}", e)))
+                .await;
+        }
     }
 }
 
@@ -807,6 +815,26 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::StatusMsg(m) if m.contains("Positions error"))),
             "HTTP 500 on /positions must emit StatusMsg containing 'Positions error'; got: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_clock_error_emits_status_msg() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/clock"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(test_config(server.uri()));
+        let (tx, mut rx) = mpsc::channel(4);
+        poll_clock(&client, &tx).await;
+
+        let event = rx.try_recv();
+        assert!(
+            matches!(&event, Ok(Event::StatusMsg(m)) if m.contains("Clock error")),
+            "got: {event:?}"
         );
     }
 
