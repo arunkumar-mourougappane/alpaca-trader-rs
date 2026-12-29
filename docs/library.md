@@ -17,7 +17,7 @@ tokio = { version = "1", features = ["full"] }
 | Module | Exposed items |
 |---|---|
 | `config` | `AlpacaConfig`, `AlpacaEnv` |
-| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_orders_for_symbols()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
+| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_orders_for_symbols()`, `get_orders_for_symbols_after()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
 | `types` | `AccountInfo`, `Position`, `Order`, `OrderRequest`, `OrderSide`, `OrderType`, `TimeInForce`, `Adjustment`, `Quote`, `MarketClock`, `Watchlist`, `WatchlistSummary`, `Asset`, `Decimal`, `OrderId`, `WatchlistId`, `AssetId` |
 | `error` | `Error`, `Result` |
 | `retry` | `RetryPolicy` |
@@ -140,6 +140,21 @@ let stops = orders.iter().filter(|o| {
 });
 ```
 
+That reads the whole order history of the symbols. `get_orders_for_symbols_after` reads
+only orders submitted after an RFC 3339 time:
+
+```rust
+let orders = client
+    .get_orders_for_symbols_after("all", &symbols, "2026-03-01T00:00:00Z")
+    .await?;
+```
+
+The bound is on `submitted_at`, not on when an order filled or last changed. A stop-loss
+may belong to a bracket submitted long ago, so reach back further than the oldest order
+that can still execute. Alpaca cancels a GTC order 90 days after it is created. Alpaca
+also compares finer times than it reports, so passing back an order's `submitted_at` can
+return that order again.
+
 ### Fetch historical bars
 
 ```rust
@@ -231,7 +246,7 @@ match client.get_account().await {
 | `Api { status, message }` | any other non-success status; `message` is Alpaca's own. A 403 is a refusal such as insufficient buying power |
 | `Network(reqwest::Error)` | the request never completed (DNS, connection, TLS) |
 | `Timeout(reqwest::Error)` | a time limit expired; the server may still have acted on the request |
-| `Incomplete { fetched }` | `get_orders` or `get_orders_for_symbols` could not reach the end of the list |
+| `Incomplete { fetched }` | `get_orders`, `get_orders_for_symbols` or `get_orders_for_symbols_after` could not reach the end of the list |
 | `Decode { endpoint, source }` | a success response that was not the expected JSON |
 | `Config(String)` | credentials that are not valid HTTP header values, or an invalid proxy URL |
 

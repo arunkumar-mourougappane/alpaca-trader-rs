@@ -421,7 +421,7 @@ impl AlpacaClient {
     /// [`Error::Incomplete`] if the end of the list cannot be reached. A partial
     /// list is never returned.
     pub async fn get_orders(&self, status: &str) -> Result<Vec<Order>> {
-        self.all_orders(status, None).await
+        self.all_orders(status, None, None).await
     }
 
     /// Fetch every order with `status` for `symbols` (`GET /orders`), newest
@@ -438,7 +438,9 @@ impl AlpacaClient {
     /// before its entry fills, so check that there is a position too.
     ///
     /// Reads as many pages of 500 as it takes. For `"closed"` and `"all"` that
-    /// is the whole order history of those symbols.
+    /// is the whole order history of those symbols; use
+    /// [`get_orders_for_symbols_after`](Self::get_orders_for_symbols_after) to
+    /// read a bounded part.
     ///
     /// # Errors
     ///
@@ -448,6 +450,43 @@ impl AlpacaClient {
         &self,
         status: &str,
         symbols: &[String],
+    ) -> Result<Vec<Order>> {
+        self.orders_for_symbols(status, symbols, None).await
+    }
+
+    /// [`get_orders_for_symbols`](Self::get_orders_for_symbols), reading only
+    /// orders submitted after `after`, an RFC 3339 time such as
+    /// `2026-03-01T00:00:00Z`.
+    ///
+    /// The bound is on [`Order::submitted_at`], not on when an order filled or
+    /// last changed. To find orders that can still execute, reach back further
+    /// than the oldest of them: Alpaca cancels a GTC order 90 days after it is
+    /// created.
+    ///
+    /// Do not rely on the bound to leave out an order submitted at `after`
+    /// itself. Alpaca compares finer times than it reports, so passing back an
+    /// order's `submitted_at` can return that order again.
+    ///
+    /// Alpaca ignores a blank `after`, which reads the whole history.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] with status 422 if Alpaca cannot read `after`, and
+    /// [`Error::Incomplete`] as for `get_orders_for_symbols`.
+    pub async fn get_orders_for_symbols_after(
+        &self,
+        status: &str,
+        symbols: &[String],
+        after: &str,
+    ) -> Result<Vec<Order>> {
+        self.orders_for_symbols(status, symbols, Some(after)).await
+    }
+
+    async fn orders_for_symbols(
+        &self,
+        status: &str,
+        symbols: &[String],
+        after: Option<&str>,
     ) -> Result<Vec<Order>> {
         // An empty `symbols` parameter would not filter at all.
         let symbols = symbols
@@ -459,15 +498,21 @@ impl AlpacaClient {
         if symbols.is_empty() {
             return Ok(Vec::new());
         }
-        self.all_orders(status, Some(&symbols)).await
+        self.all_orders(status, Some(&symbols), after).await
     }
 
     /// Read `/orders` to its end, or fail with [`Error::Incomplete`].
-    async fn all_orders(&self, status: &str, symbols: Option<&str>) -> Result<Vec<Order>> {
+    async fn all_orders(
+        &self,
+        status: &str,
+        symbols: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<Vec<Order>> {
         let (orders, end) = self
             .walk_orders(
                 status,
                 symbols,
+                after,
                 ORDERS_PAGE_SIZE,
                 u32::MAX,
                 Cursor::Overlapping,
@@ -499,17 +544,26 @@ impl AlpacaClient {
         max_pages: u32,
     ) -> Result<(Vec<Order>, bool)> {
         let (orders, end) = self
-            .walk_orders("closed", None, page_size, max_pages, Cursor::Exclusive)
+            .walk_orders(
+                "closed",
+                None,
+                None,
+                page_size,
+                max_pages,
+                Cursor::Exclusive,
+            )
             .await?;
         Ok((orders, end == WalkEnd::PageCap))
     }
 
     /// Page through `/orders` with `status`, newest first, de-duplicated by id.
     /// `symbols` is a comma-separated filter, or `None` for every symbol.
+    /// `after` bounds every page by submit time.
     async fn walk_orders(
         &self,
         status: &str,
         symbols: Option<&str>,
+        after: Option<&str>,
         page_size: u32,
         max_pages: u32,
         cursor: Cursor,
@@ -527,6 +581,9 @@ impl AlpacaClient {
             ];
             if let Some(s) = symbols {
                 query.push(("symbols", s));
+            }
+            if let Some(a) = after {
+                query.push(("after", a));
             }
             if let Some(u) = until.as_deref() {
                 query.push(("until", u));
@@ -2455,6 +2512,54 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(err, Error::Incomplete { fetched: 500 }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn get_orders_for_symbols_after_bounds_every_page() {
+        let server = MockServer::start().await;
+        let after = "2026-01-01T00:00:00Z";
+        // The second page is short: the walk ends at the bound.
+        let pages = [
+            (None, order_run(0, 500)),
+            (Some(just_after_run_time(499)), order_run(499, 4)),
+        ];
+        for (until, body) in pages {
+            let mock = Mock::given(method("GET"))
+                .and(path("/orders"))
+                .and(wiremock::matchers::query_param("status", "all"))
+                .and(wiremock::matchers::query_param("symbols", "AAPL"))
+                .and(wiremock::matchers::query_param("after", after));
+            let mock = match until {
+                Some(u) => mock.and(wiremock::matchers::query_param("until", u)),
+                None => mock.and(wiremock::matchers::query_param_is_missing("until")),
+            };
+            mock.respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let orders = client
+            .get_orders_for_symbols_after("all", &["AAPL".to_owned()], after)
+            .await
+            .unwrap();
+
+        assert_eq!(orders.len(), 503);
+    }
+
+    #[tokio::test]
+    async fn get_orders_for_symbols_after_sends_nothing_without_a_symbol() {
+        let server = MockServer::start().await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+
+        let orders = client
+            .get_orders_for_symbols_after("all", &[], "2026-01-01T00:00:00Z")
+            .await
+            .unwrap();
+
+        assert!(orders.is_empty());
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[test]
