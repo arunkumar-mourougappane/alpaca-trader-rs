@@ -152,7 +152,10 @@ async fn poll_clock(client: &AlpacaClient, tx: &Sender<Event>) {
         Err(e) => {
             tracing::warn!("Clock poll failed: {:#}", e);
             let _ = tx
-                .send(Event::StatusMsg(format!("Clock error: {}", e)))
+                .send(Event::StatusMsg(format!(
+                    "Clock error, session may be stale: {}",
+                    e
+                )))
                 .await;
         }
     }
@@ -833,7 +836,7 @@ mod tests {
 
         let event = rx.try_recv();
         assert!(
-            matches!(&event, Ok(Event::StatusMsg(m)) if m.contains("Clock error")),
+            matches!(&event, Ok(Event::StatusMsg(m)) if m.contains("session may be stale")),
             "got: {event:?}"
         );
     }
