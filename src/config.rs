@@ -2,6 +2,254 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// Credentials resolved from env vars, OS keychain, or an interactive prompt.
+///
+/// Produced by the binary-crate's `credentials::resolve()` and consumed by
+/// [`AlpacaConfig::from_credentials`].
+#[derive(Debug, Clone)]
+pub struct ResolvedCredentials {
+    /// Raw endpoint URL (without `/v2` normalisation).
+    ///
+    /// For live trading this is typically `https://api.alpaca.markets`.
+    /// For paper trading it is `https://paper-api.alpaca.markets/v2` (already
+    /// contains `/v2` — [`AlpacaConfig::from_credentials`] handles both forms).
+    pub endpoint: String,
+    /// Alpaca API key ID (`APCA-API-KEY-ID` header value).
+    pub key: String,
+    /// Alpaca API secret key (`APCA-API-SECRET-KEY` header value).
+    pub secret: String,
+    /// Which trading environment these credentials belong to.
+    pub env: AlpacaEnv,
+}
+
+/// Selects which Alpaca trading environment to connect to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AlpacaEnv {
+    /// Alpaca paper-trading environment — uses simulated funds with no real money.
+    Paper,
+    /// Alpaca live-trading environment — uses real funds; handle with care.
+    Live,
+}
+
+impl AlpacaEnv {
+    /// Short uppercase label: `"PAPER"` or `"LIVE"`.
+    pub fn label(&self) -> &'static str {
+        match self {
+            AlpacaEnv::Paper => "PAPER",
+            AlpacaEnv::Live => "LIVE",
+        }
+    }
+}
+
+/// Which Alpaca market-data feed to use.
+///
+/// The feed picks the WebSocket endpoint and the `feed` query parameter of the
+/// stock data REST calls. `Sip` is the consolidated tape and needs a market
+/// data subscription; `Iex` is the free feed.
+///
+/// `Crypto` switches the stream to Alpaca's crypto endpoint. The REST calls
+/// that take a `feed` parameter are stock endpoints, so they leave it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataFeed {
+    /// IEX only: free, but a fraction of market volume.
+    #[default]
+    Iex,
+    /// The consolidated SIP feed (paid subscription).
+    Sip,
+    /// Crypto pairs such as `BTC/USD`.
+    Crypto,
+}
+
+impl DataFeed {
+    /// Every feed, in the order a picker should list them.
+    pub const ALL: [DataFeed; 3] = [Self::Iex, Self::Sip, Self::Crypto];
+
+    /// The lowercase name used in `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Iex => "iex",
+            Self::Sip => "sip",
+            Self::Crypto => "crypto",
+        }
+    }
+
+    /// The market-data WebSocket endpoint for this feed.
+    pub fn stream_url(self) -> &'static str {
+        match self {
+            Self::Iex => "wss://stream.data.alpaca.markets/v2/iex",
+            Self::Sip => "wss://stream.data.alpaca.markets/v2/sip",
+            Self::Crypto => "wss://stream.data.alpaca.markets/v1beta3/crypto/us",
+        }
+    }
+
+    /// The value of the `feed` query parameter on stock data REST calls, or
+    /// `None` when the parameter does not apply.
+    pub fn rest_feed(self) -> Option<&'static str> {
+        match self {
+            Self::Iex => Some("iex"),
+            Self::Sip => Some("sip"),
+            Self::Crypto => None,
+        }
+    }
+}
+
+/// Runtime configuration loaded from environment variables.
+///
+/// Construct via [`AlpacaConfig::from_env`]; the individual fields are
+/// exposed so downstream code can read the resolved values without
+/// re-parsing the environment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlpacaConfig {
+    /// REST base URL including `/v2`, without a trailing slash.
+    ///
+    /// Example: `https://paper-api.alpaca.markets/v2`
+    pub base_url: String,
+    /// Alpaca API key ID (`APCA-API-KEY-ID` header value).
+    pub key: String,
+    /// Alpaca API secret key (`APCA-API-SECRET-KEY` header value).
+    pub secret: String,
+    /// Which environment (paper / live) this config targets.
+    pub env: AlpacaEnv,
+    /// When `true`, order submissions are simulated locally and never sent to
+    /// the Alpaca API. All read-only calls (account, positions, watchlist …)
+    /// still use live or paper data from the selected environment.
+    pub dry_run: bool,
+    /// The market-data feed for the stream and for stock data REST calls.
+    pub data_feed: DataFeed,
+}
+
+impl AlpacaConfig {
+    /// Load configuration from environment variables for the specified environment.
+    ///
+    /// Only the variables for the requested environment are read and validated —
+    /// the opposing set is ignored entirely. The environment is determined by the
+    /// `--paper` CLI flag: pass [`AlpacaEnv::Paper`] when `--paper` is supplied,
+    /// or [`AlpacaEnv::Live`] otherwise (the default).
+    ///
+    /// | Env | Variables required |
+    /// |-----|--------------------|
+    /// | [`AlpacaEnv::Paper`] | `PAPER_ALPACA_ENDPOINT`, `PAPER_ALPACA_KEY`, `PAPER_ALPACA_SECRET` |
+    /// | [`AlpacaEnv::Live`]  | `LIVE_ALPACA_ENDPOINT`,  `LIVE_ALPACA_KEY`,  `LIVE_ALPACA_SECRET`  |
+    ///
+    /// Returns an error if any required variable for the chosen environment is missing.
+    pub fn from_env(env: AlpacaEnv) -> Result<Self> {
+        match env {
+            AlpacaEnv::Live => {
+                let endpoint = std::env::var("LIVE_ALPACA_ENDPOINT")
+                    .context("LIVE_ALPACA_ENDPOINT not set")?;
+                let key = std::env::var("LIVE_ALPACA_KEY").context("LIVE_ALPACA_KEY not set")?;
+                let secret =
+                    std::env::var("LIVE_ALPACA_SECRET").context("LIVE_ALPACA_SECRET not set")?;
+                // Live endpoint does not include /v2
+                let base_url = format!("{}/v2", endpoint.trim_end_matches('/'));
+                Ok(Self {
+                    base_url,
+                    key,
+                    secret,
+                    env: AlpacaEnv::Live,
+                    dry_run: false,
+                    data_feed: Default::default(),
+                })
+            }
+            AlpacaEnv::Paper => {
+                let endpoint = std::env::var("PAPER_ALPACA_ENDPOINT")
+                    .context("PAPER_ALPACA_ENDPOINT not set")?;
+                let key = std::env::var("PAPER_ALPACA_KEY").context("PAPER_ALPACA_KEY not set")?;
+                let secret =
+                    std::env::var("PAPER_ALPACA_SECRET").context("PAPER_ALPACA_SECRET not set")?;
+                // Paper endpoint already includes /v2
+                let base_url = endpoint.trim_end_matches('/').to_string();
+                Ok(Self {
+                    base_url,
+                    key,
+                    secret,
+                    env: AlpacaEnv::Paper,
+                    dry_run: false,
+                    data_feed: DataFeed::default(),
+                })
+            }
+        }
+    }
+
+    /// Build configuration from pre-resolved credentials.
+    ///
+    /// Applies the same URL normalisation as [`AlpacaConfig::from_env`]:
+    /// live endpoints have `/v2` appended; paper endpoints are used as-is
+    /// (with any trailing slash stripped).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint string is empty.
+    pub fn from_credentials(creds: ResolvedCredentials) -> Result<Self> {
+        if creds.endpoint.is_empty() {
+            return Err(anyhow::anyhow!("endpoint must not be empty"));
+        }
+        let base_url = match creds.env {
+            AlpacaEnv::Live => {
+                format!("{}/v2", creds.endpoint.trim_end_matches('/'))
+            }
+            AlpacaEnv::Paper => creds.endpoint.trim_end_matches('/').to_string(),
+        };
+        Ok(Self {
+            base_url,
+            key: creds.key,
+            secret: creds.secret,
+            env: creds.env,
+            dry_run: false,
+            data_feed: DataFeed::default(),
+        })
+    }
+
+    /// Set the dry-run flag, consuming and returning `self`.
+    ///
+    /// When `dry_run` is `true`, order submission calls will be intercepted
+    /// and simulated locally without contacting the Alpaca API.
+    ///
+    /// ```
+    /// # use alpaca_trader_rs::config::{AlpacaConfig, AlpacaEnv};
+    /// let config = AlpacaConfig {
+    ///     base_url: "http://localhost".into(),
+    ///     key: "k".into(),
+    ///     secret: "s".into(),
+    ///     env: AlpacaEnv::Paper,
+    ///     dry_run: false,
+    ///     data_feed: Default::default(),
+    /// }.with_dry_run(true);
+    /// assert!(config.dry_run);
+    /// ```
+    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = dry_run;
+        self
+    }
+
+    /// Set the market-data feed, consuming and returning `self`.
+    ///
+    /// ```
+    /// # use alpaca_trader_rs::config::{AlpacaConfig, AlpacaEnv, DataFeed};
+    /// let config = AlpacaConfig {
+    ///     base_url: "http://localhost".into(),
+    ///     key: "k".into(),
+    ///     secret: "s".into(),
+    ///     env: AlpacaEnv::Paper,
+    ///     dry_run: false,
+    ///     data_feed: DataFeed::Iex,
+    /// }.with_data_feed(DataFeed::Sip);
+    /// assert_eq!(config.data_feed, DataFeed::Sip);
+    /// ```
+    pub fn with_data_feed(mut self, data_feed: DataFeed) -> Self {
+        self.data_feed = data_feed;
+        self
+    }
+
+    /// Returns a short uppercase label for the current environment.
+    ///
+    /// Returns `"PAPER"` or `"LIVE"`. Useful for status-bar display.
+    pub fn env_label(&self) -> &'static str {
+        self.env.label()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,253 +518,5 @@ mod tests {
         let cfg = AlpacaConfig::from_credentials(creds).unwrap();
         assert_eq!(cfg.key, "MY_KEY");
         assert_eq!(cfg.secret, "MY_SECRET");
-    }
-}
-
-/// Credentials resolved from env vars, OS keychain, or an interactive prompt.
-///
-/// Produced by the binary-crate's `credentials::resolve()` and consumed by
-/// [`AlpacaConfig::from_credentials`].
-#[derive(Debug, Clone)]
-pub struct ResolvedCredentials {
-    /// Raw endpoint URL (without `/v2` normalisation).
-    ///
-    /// For live trading this is typically `https://api.alpaca.markets`.
-    /// For paper trading it is `https://paper-api.alpaca.markets/v2` (already
-    /// contains `/v2` — [`AlpacaConfig::from_credentials`] handles both forms).
-    pub endpoint: String,
-    /// Alpaca API key ID (`APCA-API-KEY-ID` header value).
-    pub key: String,
-    /// Alpaca API secret key (`APCA-API-SECRET-KEY` header value).
-    pub secret: String,
-    /// Which trading environment these credentials belong to.
-    pub env: AlpacaEnv,
-}
-
-/// Selects which Alpaca trading environment to connect to.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AlpacaEnv {
-    /// Alpaca paper-trading environment — uses simulated funds with no real money.
-    Paper,
-    /// Alpaca live-trading environment — uses real funds; handle with care.
-    Live,
-}
-
-impl AlpacaEnv {
-    /// Short uppercase label: `"PAPER"` or `"LIVE"`.
-    pub fn label(&self) -> &'static str {
-        match self {
-            AlpacaEnv::Paper => "PAPER",
-            AlpacaEnv::Live => "LIVE",
-        }
-    }
-}
-
-/// Which Alpaca market-data feed to use.
-///
-/// The feed picks the WebSocket endpoint and the `feed` query parameter of the
-/// stock data REST calls. `Sip` is the consolidated tape and needs a market
-/// data subscription; `Iex` is the free feed.
-///
-/// `Crypto` switches the stream to Alpaca's crypto endpoint. The REST calls
-/// that take a `feed` parameter are stock endpoints, so they leave it out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DataFeed {
-    /// IEX only: free, but a fraction of market volume.
-    #[default]
-    Iex,
-    /// The consolidated SIP feed (paid subscription).
-    Sip,
-    /// Crypto pairs such as `BTC/USD`.
-    Crypto,
-}
-
-impl DataFeed {
-    /// Every feed, in the order a picker should list them.
-    pub const ALL: [DataFeed; 3] = [Self::Iex, Self::Sip, Self::Crypto];
-
-    /// The lowercase name used in `config.toml`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Iex => "iex",
-            Self::Sip => "sip",
-            Self::Crypto => "crypto",
-        }
-    }
-
-    /// The market-data WebSocket endpoint for this feed.
-    pub fn stream_url(self) -> &'static str {
-        match self {
-            Self::Iex => "wss://stream.data.alpaca.markets/v2/iex",
-            Self::Sip => "wss://stream.data.alpaca.markets/v2/sip",
-            Self::Crypto => "wss://stream.data.alpaca.markets/v1beta3/crypto/us",
-        }
-    }
-
-    /// The value of the `feed` query parameter on stock data REST calls, or
-    /// `None` when the parameter does not apply.
-    pub fn rest_feed(self) -> Option<&'static str> {
-        match self {
-            Self::Iex => Some("iex"),
-            Self::Sip => Some("sip"),
-            Self::Crypto => None,
-        }
-    }
-}
-
-/// Runtime configuration loaded from environment variables.
-///
-/// Construct via [`AlpacaConfig::from_env`]; the individual fields are
-/// exposed so downstream code can read the resolved values without
-/// re-parsing the environment.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AlpacaConfig {
-    /// REST base URL including `/v2`, without a trailing slash.
-    ///
-    /// Example: `https://paper-api.alpaca.markets/v2`
-    pub base_url: String,
-    /// Alpaca API key ID (`APCA-API-KEY-ID` header value).
-    pub key: String,
-    /// Alpaca API secret key (`APCA-API-SECRET-KEY` header value).
-    pub secret: String,
-    /// Which environment (paper / live) this config targets.
-    pub env: AlpacaEnv,
-    /// When `true`, order submissions are simulated locally and never sent to
-    /// the Alpaca API. All read-only calls (account, positions, watchlist …)
-    /// still use live or paper data from the selected environment.
-    pub dry_run: bool,
-    /// The market-data feed for the stream and for stock data REST calls.
-    pub data_feed: DataFeed,
-}
-
-impl AlpacaConfig {
-    /// Load configuration from environment variables for the specified environment.
-    ///
-    /// Only the variables for the requested environment are read and validated —
-    /// the opposing set is ignored entirely. The environment is determined by the
-    /// `--paper` CLI flag: pass [`AlpacaEnv::Paper`] when `--paper` is supplied,
-    /// or [`AlpacaEnv::Live`] otherwise (the default).
-    ///
-    /// | Env | Variables required |
-    /// |-----|--------------------|
-    /// | [`AlpacaEnv::Paper`] | `PAPER_ALPACA_ENDPOINT`, `PAPER_ALPACA_KEY`, `PAPER_ALPACA_SECRET` |
-    /// | [`AlpacaEnv::Live`]  | `LIVE_ALPACA_ENDPOINT`,  `LIVE_ALPACA_KEY`,  `LIVE_ALPACA_SECRET`  |
-    ///
-    /// Returns an error if any required variable for the chosen environment is missing.
-    pub fn from_env(env: AlpacaEnv) -> Result<Self> {
-        match env {
-            AlpacaEnv::Live => {
-                let endpoint = std::env::var("LIVE_ALPACA_ENDPOINT")
-                    .context("LIVE_ALPACA_ENDPOINT not set")?;
-                let key = std::env::var("LIVE_ALPACA_KEY").context("LIVE_ALPACA_KEY not set")?;
-                let secret =
-                    std::env::var("LIVE_ALPACA_SECRET").context("LIVE_ALPACA_SECRET not set")?;
-                // Live endpoint does not include /v2
-                let base_url = format!("{}/v2", endpoint.trim_end_matches('/'));
-                Ok(Self {
-                    base_url,
-                    key,
-                    secret,
-                    env: AlpacaEnv::Live,
-                    dry_run: false,
-                    data_feed: Default::default(),
-                })
-            }
-            AlpacaEnv::Paper => {
-                let endpoint = std::env::var("PAPER_ALPACA_ENDPOINT")
-                    .context("PAPER_ALPACA_ENDPOINT not set")?;
-                let key = std::env::var("PAPER_ALPACA_KEY").context("PAPER_ALPACA_KEY not set")?;
-                let secret =
-                    std::env::var("PAPER_ALPACA_SECRET").context("PAPER_ALPACA_SECRET not set")?;
-                // Paper endpoint already includes /v2
-                let base_url = endpoint.trim_end_matches('/').to_string();
-                Ok(Self {
-                    base_url,
-                    key,
-                    secret,
-                    env: AlpacaEnv::Paper,
-                    dry_run: false,
-                    data_feed: DataFeed::default(),
-                })
-            }
-        }
-    }
-
-    /// Build configuration from pre-resolved credentials.
-    ///
-    /// Applies the same URL normalisation as [`AlpacaConfig::from_env`]:
-    /// live endpoints have `/v2` appended; paper endpoints are used as-is
-    /// (with any trailing slash stripped).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the endpoint string is empty.
-    pub fn from_credentials(creds: ResolvedCredentials) -> Result<Self> {
-        if creds.endpoint.is_empty() {
-            return Err(anyhow::anyhow!("endpoint must not be empty"));
-        }
-        let base_url = match creds.env {
-            AlpacaEnv::Live => {
-                format!("{}/v2", creds.endpoint.trim_end_matches('/'))
-            }
-            AlpacaEnv::Paper => creds.endpoint.trim_end_matches('/').to_string(),
-        };
-        Ok(Self {
-            base_url,
-            key: creds.key,
-            secret: creds.secret,
-            env: creds.env,
-            dry_run: false,
-            data_feed: DataFeed::default(),
-        })
-    }
-
-    /// Set the dry-run flag, consuming and returning `self`.
-    ///
-    /// When `dry_run` is `true`, order submission calls will be intercepted
-    /// and simulated locally without contacting the Alpaca API.
-    ///
-    /// ```
-    /// # use alpaca_trader_rs::config::{AlpacaConfig, AlpacaEnv};
-    /// let config = AlpacaConfig {
-    ///     base_url: "http://localhost".into(),
-    ///     key: "k".into(),
-    ///     secret: "s".into(),
-    ///     env: AlpacaEnv::Paper,
-    ///     dry_run: false,
-    ///     data_feed: Default::default(),
-    /// }.with_dry_run(true);
-    /// assert!(config.dry_run);
-    /// ```
-    pub fn with_dry_run(mut self, dry_run: bool) -> Self {
-        self.dry_run = dry_run;
-        self
-    }
-
-    /// Set the market-data feed, consuming and returning `self`.
-    ///
-    /// ```
-    /// # use alpaca_trader_rs::config::{AlpacaConfig, AlpacaEnv, DataFeed};
-    /// let config = AlpacaConfig {
-    ///     base_url: "http://localhost".into(),
-    ///     key: "k".into(),
-    ///     secret: "s".into(),
-    ///     env: AlpacaEnv::Paper,
-    ///     dry_run: false,
-    ///     data_feed: DataFeed::Iex,
-    /// }.with_data_feed(DataFeed::Sip);
-    /// assert_eq!(config.data_feed, DataFeed::Sip);
-    /// ```
-    pub fn with_data_feed(mut self, data_feed: DataFeed) -> Self {
-        self.data_feed = data_feed;
-        self
-    }
-
-    /// Returns a short uppercase label for the current environment.
-    ///
-    /// Returns `"PAPER"` or `"LIVE"`. Useful for status-bar display.
-    pub fn env_label(&self) -> &'static str {
-        self.env.label()
     }
 }

@@ -180,6 +180,685 @@ pub(crate) mod money_opt {
     }
 }
 
+/// Snapshot of account balances and status from `GET /account`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AccountInfo {
+    /// Account status (e.g., `"ACTIVE"`).
+    pub status: String,
+    /// Total account equity.
+    #[serde(with = "money")]
+    pub equity: Decimal,
+    /// Account equity at the close of the previous trading day, used to
+    /// compute Day P&L. `None` when the API omits it.
+    #[serde(default, with = "money_opt")]
+    pub last_equity: Option<Decimal>,
+    /// Buying power available for new orders.
+    #[serde(with = "money")]
+    pub buying_power: Decimal,
+    /// Cash balance; negative when the account is on margin.
+    #[serde(with = "money")]
+    pub cash: Decimal,
+    /// Total long market value of all positions.
+    #[serde(with = "money")]
+    pub long_market_value: Decimal,
+    /// Total short market value of all positions. `None` when the API omits it.
+    #[serde(default, with = "money_opt")]
+    pub short_market_value: Option<Decimal>,
+    /// Number of day trades made in the rolling 5-business-day window.
+    /// Absent from some API responses, in which case the count is unknown.
+    #[serde(default)]
+    pub daytrade_count: Option<u32>,
+    /// Whether the account has been flagged as a pattern day trader.
+    /// Absent from some API responses, in which case the flag is unknown.
+    #[serde(default)]
+    pub pattern_day_trader: Option<bool>,
+    /// Account currency (typically `"USD"`).
+    pub currency: String,
+    /// Total portfolio value; may be absent on some account types.
+    #[serde(default, with = "money_opt")]
+    pub portfolio_value: Option<Decimal>,
+    /// Unique account identifier (e.g. `"PA1234567"` for paper accounts).
+    #[serde(default)]
+    pub account_number: String,
+}
+
+/// A single open or closed position held in the account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    /// Ticker symbol (e.g., `"AAPL"`).
+    pub symbol: String,
+    /// Number of shares held (positive = long, may be fractional).
+    #[serde(with = "money")]
+    pub qty: Decimal,
+    /// Average cost basis per share.
+    #[serde(with = "money")]
+    pub avg_entry_price: Decimal,
+    /// Current price per share.
+    #[serde(with = "money")]
+    pub current_price: Decimal,
+    /// Current market value of the entire position.
+    #[serde(with = "money")]
+    pub market_value: Decimal,
+    /// Total unrealised profit/loss.
+    #[serde(with = "money")]
+    pub unrealized_pl: Decimal,
+    /// Total unrealised profit/loss as a ratio (`0.20` is 20%).
+    #[serde(with = "money")]
+    pub unrealized_plpc: Decimal,
+    /// Position side: `"long"` or `"short"`.
+    pub side: String,
+    /// Asset class (e.g., `"us_equity"`, `"crypto"`).
+    #[serde(default)]
+    pub asset_class: String,
+}
+
+/// An order placed with the broker (open, filled, cancelled, etc.).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Order {
+    /// Unique order ID assigned by Alpaca.
+    pub id: OrderId,
+    /// The ID given in [`OrderRequest::client_order_id`], or one Alpaca
+    /// generated when none was given.
+    #[serde(default)]
+    pub client_order_id: Option<String>,
+    /// Ticker symbol the order is for.
+    pub symbol: String,
+    /// Order direction: `"buy"` or `"sell"`.
+    pub side: String,
+    /// Share quantity, possibly fractional. Mutually exclusive with `notional`.
+    #[serde(default, with = "money_opt")]
+    pub qty: Option<Decimal>,
+    /// Dollar notional amount. Mutually exclusive with `qty`.
+    #[serde(default, with = "money_opt")]
+    pub notional: Option<Decimal>,
+    /// Order type: `"market"`, `"limit"`, etc.
+    pub order_type: String,
+    /// Limit price for limit orders; absent for market orders.
+    #[serde(default, with = "money_opt")]
+    pub limit_price: Option<Decimal>,
+    /// The price a `stop` or `stop_limit` order triggers at; `None` for other
+    /// order types, or when the API sends `null`, an empty string or nothing.
+    #[serde(default, with = "money_opt")]
+    pub stop_price: Option<Decimal>,
+    /// Current order status (e.g., `"new"`, `"filled"`, `"canceled"`).
+    pub status: String,
+    /// ISO 8601 timestamp of when the order was submitted.
+    #[serde(default)]
+    pub submitted_at: Option<String>,
+    /// ISO 8601 timestamp of when the order was fully filled.
+    #[serde(default)]
+    pub filled_at: Option<String>,
+    /// Number of shares filled so far.
+    #[serde(with = "money")]
+    pub filled_qty: Decimal,
+    /// Average price at which the order was filled; `None` if not yet filled.
+    #[serde(default, with = "money_opt")]
+    pub filled_avg_price: Option<Decimal>,
+    /// Time-in-force: `"day"`, `"gtc"`, etc.
+    pub time_in_force: String,
+}
+
+/// Direction of an order.
+#[derive(Debug, Clone, PartialEq, Copy, Eq)]
+pub enum OrderSide {
+    /// Buy (long) order.
+    Buy,
+    /// Sell (short or close-long) order.
+    Sell,
+}
+
+impl OrderSide {
+    /// Returns the lowercase API string for this side: `"buy"` or `"sell"`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OrderSide::Buy => "buy",
+            OrderSide::Sell => "sell",
+        }
+    }
+}
+
+/// Execution type of an order.
+#[derive(Debug, Clone, PartialEq, Copy, Eq)]
+pub enum OrderType {
+    /// Execute immediately at the best available price.
+    Market,
+    /// Execute only at the specified limit price or better.
+    Limit,
+}
+
+impl OrderType {
+    /// Returns the lowercase API string: `"market"` or `"limit"`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OrderType::Market => "market",
+            OrderType::Limit => "limit",
+        }
+    }
+}
+
+/// How long an order remains active before it is automatically cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeInForce {
+    /// Active only for the current trading day.
+    Day,
+    /// Active until explicitly cancelled (Good Till Cancelled).
+    Gtc,
+}
+
+impl TimeInForce {
+    /// Returns the lowercase API string: `"day"` or `"gtc"`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TimeInForce::Day => "day",
+            TimeInForce::Gtc => "gtc",
+        }
+    }
+}
+
+/// Take-profit leg for a bracket order.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct TakeProfitLeg {
+    /// Limit price at which the take-profit leg executes.
+    #[serde(serialize_with = "money::serialize")]
+    pub limit_price: Decimal,
+}
+
+/// Stop-loss leg for a bracket order.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct StopLossLeg {
+    /// Stop trigger price for the stop-loss leg.
+    #[serde(serialize_with = "money::serialize")]
+    pub stop_price: Decimal,
+    /// Optional limit price; when set the SL leg becomes a stop-limit order.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub limit_price: Option<Decimal>,
+}
+
+/// Request body sent to `POST /orders`.
+///
+/// Either `qty` or `notional` must be set; not both.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct OrderRequest {
+    /// Ticker symbol to trade.
+    pub symbol: String,
+    /// Share quantity, possibly fractional; omitted when using notional.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub qty: Option<Decimal>,
+    /// Dollar notional; omitted when using share quantity.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub notional: Option<Decimal>,
+    /// Order direction — `"buy"` or `"sell"`.
+    pub side: String,
+    /// Order type — `"market"`, `"limit"`, `"stop"`, `"stop_limit"`, `"trailing_stop"`.
+    #[serde(rename = "type")]
+    pub order_type: String,
+    /// Time-in-force — `"day"`, `"gtc"`, etc.
+    pub time_in_force: String,
+    /// Required for limit and stop-limit orders; omitted otherwise.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub limit_price: Option<Decimal>,
+    /// Required for stop and stop-limit orders; omitted otherwise.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub stop_price: Option<Decimal>,
+    /// Dollar trail amount for trailing-stop orders; mutually exclusive with `trail_percent`.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub trail_price: Option<Decimal>,
+    /// Percentage trail for trailing-stop orders; mutually exclusive with `trail_price`.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "money_opt::serialize"
+    )]
+    pub trail_percent: Option<Decimal>,
+    /// Allow execution during extended hours (pre/after-market); only valid for limit orders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extended_hours: Option<bool>,
+    /// Order class — `"bracket"` for bracket orders; omitted for simple orders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_class: Option<String>,
+    /// Take-profit leg; required when `order_class` is `"bracket"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub take_profit: Option<TakeProfitLeg>,
+    /// Stop-loss leg; required when `order_class` is `"bracket"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_loss: Option<StopLossLeg>,
+    /// Your own unique ID for the order; Alpaca generates one when omitted.
+    ///
+    /// Set it to be able to find the order again with
+    /// [`AlpacaClient::get_order_by_client_order_id`] when the submission fails
+    /// without an answer.
+    ///
+    /// [`AlpacaClient::get_order_by_client_order_id`]: crate::client::AlpacaClient::get_order_by_client_order_id
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_order_id: Option<String>,
+}
+
+/// Current market clock from `GET /clock`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MarketClock {
+    /// `true` if the primary US equity market is currently open.
+    pub is_open: bool,
+    /// ISO 8601 timestamp of the next market open.
+    pub next_open: String,
+    /// ISO 8601 timestamp of the next market close.
+    pub next_close: String,
+    /// Current server timestamp in ISO 8601 format.
+    pub timestamp: String,
+}
+
+/// The current trading session state derived from [`MarketClock`] fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarketState {
+    /// Primary session — 9:30 AM – 4:00 PM ET.
+    Open,
+    /// Pre-market session — up to 4 hours before the next open.
+    PreMarket,
+    /// After-hours session — between close and ~20 hours before next open.
+    AfterHours,
+    /// Market is closed (overnight / weekend).
+    Closed,
+}
+
+impl MarketState {
+    /// Display string shown in the header.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MarketState::Open => "OPEN",
+            MarketState::PreMarket => "PRE-MARKET",
+            MarketState::AfterHours => "AFTER-HOURS",
+            MarketState::Closed => "CLOSED",
+        }
+    }
+}
+
+impl MarketClock {
+    /// Derive the current [`MarketState`] from the clock's fields.
+    ///
+    /// Decision tree:
+    /// 1. `is_open == true` → [`MarketState::Open`]
+    /// 2. Parse `timestamp` (current ET time) and `next_open` (next session open).
+    /// 3. `time_to_open ≤ 4 h` → [`MarketState::PreMarket`]  (pre-market starts ~4 AM)
+    /// 4. `4 h < time_to_open ≤ 20 h` → [`MarketState::AfterHours`]  (same trading day, ~4–8 PM ET)
+    /// 5. Otherwise → [`MarketState::Closed`]  (overnight / weekend gap > 20 h)
+    ///
+    /// Falls back to [`MarketState::Closed`] when the timestamp strings cannot be parsed.
+    pub fn market_state(&self) -> MarketState {
+        if self.is_open {
+            return MarketState::Open;
+        }
+        let now = DateTime::parse_from_rfc3339(&self.timestamp).ok();
+        let next_open = DateTime::parse_from_rfc3339(&self.next_open).ok();
+        match (now, next_open) {
+            (Some(now), Some(open)) => {
+                let secs = (open - now).num_seconds();
+                if secs <= 0 {
+                    // next_open is in the past — shouldn't happen normally
+                    MarketState::Closed
+                } else if secs <= 4 * 3600 {
+                    MarketState::PreMarket
+                } else if secs <= 20 * 3600 {
+                    MarketState::AfterHours
+                } else {
+                    MarketState::Closed
+                }
+            }
+            _ => MarketState::Closed,
+        }
+    }
+
+    /// Human-readable time until the next session boundary relative to `now`:
+    /// `"closes in 2h 14m"` while open, `"opens in 17h 5m"` otherwise.
+    ///
+    /// Returns `None` when the target timestamp cannot be parsed or is not in
+    /// the future (e.g. a stale clock between polls).
+    pub fn countdown(&self, now: DateTime<Utc>) -> Option<String> {
+        let (verb, target) = if self.is_open {
+            ("closes", &self.next_close)
+        } else {
+            ("opens", &self.next_open)
+        };
+        let target = DateTime::parse_from_rfc3339(target)
+            .ok()?
+            .with_timezone(&Utc);
+        let secs = (target - now).num_seconds();
+        if secs <= 0 {
+            return None;
+        }
+        let (mins, hours, days) = (secs / 60 % 60, secs / 3600 % 24, secs / 86400);
+        let span = if days > 0 {
+            format!("{days}d {hours}h")
+        } else if hours > 0 {
+            format!("{hours}h {mins}m")
+        } else if mins > 0 {
+            format!("{mins}m")
+        } else {
+            "<1m".to_string()
+        };
+        Some(format!("{verb} in {span}"))
+    }
+}
+
+/// Latest NBBO quote for a symbol from the market data stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Quote {
+    /// Ticker symbol this quote is for.
+    pub symbol: String,
+    /// Ask price (best offer), absent before the first quote arrives.
+    #[serde(default)]
+    pub ap: Option<f64>,
+    /// Bid price (best bid), absent before the first quote arrives.
+    #[serde(default)]
+    pub bp: Option<f64>,
+    /// Ask size in round lots.
+    #[serde(default)]
+    pub as_: Option<u64>,
+    /// Bid size in round lots.
+    #[serde(default)]
+    pub bs: Option<u64>,
+}
+
+/// Brief watchlist descriptor returned by `GET /watchlists`.
+///
+/// For the full asset list use [`Watchlist`] via [`AlpacaClient::get_watchlist`].
+///
+/// [`AlpacaClient::get_watchlist`]: crate::client::AlpacaClient::get_watchlist
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatchlistSummary {
+    /// Unique watchlist identifier.
+    pub id: WatchlistId,
+    /// Human-readable watchlist name.
+    pub name: String,
+}
+
+/// Full watchlist including its constituent assets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Watchlist {
+    /// Unique watchlist identifier.
+    pub id: WatchlistId,
+    /// Human-readable watchlist name.
+    pub name: String,
+    /// Ordered list of assets in this watchlist; empty when the API sends
+    /// `null` or omits it.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub assets: Vec<Asset>,
+}
+
+/// An individual asset returned inside a [`Watchlist`] or from `GET /assets`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asset {
+    /// Unique asset identifier.
+    pub id: AssetId,
+    /// Ticker symbol (e.g., `"AAPL"`).
+    pub symbol: String,
+    /// Full company or asset name.
+    pub name: String,
+    /// Exchange on which the asset trades (e.g., `"NASDAQ"`).
+    pub exchange: String,
+    /// Asset class (e.g., `"us_equity"`, `"crypto"`).
+    #[serde(rename = "class")]
+    pub asset_class: String,
+    /// Whether the asset is currently tradable via the API.
+    pub tradable: bool,
+    /// Whether the asset can be sold short.
+    pub shortable: bool,
+    /// Whether fractional-share quantities are supported.
+    pub fractionable: bool,
+    /// Whether the asset is easy to borrow for shorting.
+    #[serde(default)]
+    pub easy_to_borrow: bool,
+}
+
+/// A single OHLCV bar returned inside a [`Snapshot`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SnapshotBar {
+    /// Opening price for this bar.
+    #[serde(default)]
+    pub o: f64,
+    /// High price for this bar.
+    #[serde(default)]
+    pub h: f64,
+    /// Low price for this bar.
+    #[serde(default)]
+    pub l: f64,
+    /// Closing price for this bar.
+    pub c: f64,
+    /// Volume traded during this bar.
+    pub v: f64,
+}
+
+/// A single 1-minute OHLCV bar from `GET /v2/stocks/{symbol}/bars`.
+///
+/// Only the close price is stored for use in the intraday sparkline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MinuteBar {
+    /// Closing price for this 1-minute bar.
+    pub c: f64,
+}
+
+/// Deserialize a JSON `null` as an empty list.
+///
+/// The data API answers `"bars": null`, not `[]`, when nothing matches the
+/// request (for example today's UTC date before the first IEX print).
+fn null_as_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Response wrapper for `GET /v2/stocks/{symbol}/bars`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BarsResponse {
+    /// Ordered list of 1-minute bars for the requested symbol and date range.
+    ///
+    /// Empty when the API returns `null` or omits the field.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub bars: Vec<MinuteBar>,
+    /// Opaque token to fetch the next page; `None` when all bars have been returned.
+    #[serde(default)]
+    pub next_page_token: Option<String>,
+}
+
+/// One news article from `GET /v1beta1/news`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewsArticle {
+    /// Article headline.
+    pub headline: String,
+    /// Publisher name (e.g. `"Benzinga"`); empty when the API omits it.
+    #[serde(default)]
+    pub source: String,
+    /// Publication time as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// Link to the full article, when the API provides one.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Response wrapper for `GET /v1beta1/news`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewsResponse {
+    /// Articles, newest first; empty when the API sends `null` or omits it.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub news: Vec<NewsArticle>,
+}
+
+/// A corporate action to adjust historical bars for, so that a series does not
+/// jump where one happened. See
+/// [`AlpacaClient::get_historical_bars_adjusted`].
+///
+/// [`AlpacaClient::get_historical_bars_adjusted`]: crate::client::AlpacaClient::get_historical_bars_adjusted
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Adjustment {
+    /// No adjustment: prices as they traded. Alpaca's default.
+    Raw,
+    /// Forward and reverse stock splits, in price and volume.
+    Split,
+    /// Cash dividends.
+    Dividend,
+    /// Spin-offs.
+    SpinOff,
+    /// Splits, dividends and spin-offs.
+    All,
+}
+
+impl Adjustment {
+    /// The value Alpaca expects in the `adjustment` query parameter.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Adjustment::Raw => "raw",
+            Adjustment::Split => "split",
+            Adjustment::Dividend => "dividend",
+            Adjustment::SpinOff => "spin-off",
+            Adjustment::All => "all",
+        }
+    }
+}
+
+/// One full OHLCV bar returned by the historical bars endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoricalBar {
+    /// RFC-3339 timestamp for the start of the bar.
+    #[serde(rename = "t")]
+    pub timestamp: String,
+    /// Opening price.
+    #[serde(rename = "o")]
+    pub open: f64,
+    /// High price.
+    #[serde(rename = "h")]
+    pub high: f64,
+    /// Low price.
+    #[serde(rename = "l")]
+    pub low: f64,
+    /// Closing price.
+    #[serde(rename = "c")]
+    pub close: f64,
+    /// Volume (number of shares traded).
+    #[serde(rename = "v")]
+    pub volume: f64,
+    /// Volume-weighted average price for the bar.
+    #[serde(rename = "vw")]
+    pub vwap: f64,
+    /// Number of trades in the bar.
+    #[serde(rename = "n")]
+    pub trade_count: u64,
+}
+
+/// Paginated response wrapper for `GET /v2/stocks/{symbol}/bars`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoricalBarsResponse {
+    /// Bars for this page, in chronological order.
+    ///
+    /// Empty when the API returns `null` or omits the field.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub bars: Vec<HistoricalBar>,
+    /// Opaque token to fetch the next page; `None` when all bars have been returned.
+    #[serde(default)]
+    pub next_page_token: Option<String>,
+}
+
+/// Latest trade returned inside a [`Snapshot`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotTrade {
+    /// Price of the most recent trade.
+    pub p: f64,
+}
+
+/// Latest quote returned inside a [`Snapshot`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SnapshotQuote {
+    /// Best ask price, if available.
+    #[serde(default)]
+    pub ap: Option<f64>,
+    /// Best bid price, if available.
+    #[serde(default)]
+    pub bp: Option<f64>,
+}
+
+/// Latest market snapshot for a symbol from `GET /v2/stocks/snapshots`.
+///
+/// Contains the latest trade/quote (for current price), today's daily bar
+/// (for volume), and the previous day's bar (for computing Change%).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Snapshot {
+    /// Most recent trade.  Present in all snapshot responses; used as the
+    /// price source when no real-time WebSocket quote is available.
+    #[serde(rename = "latestTrade", default)]
+    pub latest_trade: Option<SnapshotTrade>,
+    /// Most recent quote (ask/bid).  Preferred over `latest_trade` when
+    /// both are present because it reflects the current spread.
+    #[serde(rename = "latestQuote", default)]
+    pub latest_quote: Option<SnapshotQuote>,
+    /// Today's daily bar (aggregated from market open to the latest bar).
+    #[serde(rename = "dailyBar", default)]
+    pub daily_bar: Option<SnapshotBar>,
+    /// Previous trading day's closing bar.
+    #[serde(rename = "prevDailyBar", default)]
+    pub prev_daily_bar: Option<SnapshotBar>,
+}
+
+/// Response from `GET /v2/account/portfolio/history`.
+///
+/// The `equity` array contains one value per time bucket; entries are `null`
+/// when the market was closed during that interval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortfolioHistory {
+    /// Dollar equity values per time bucket; `None` means market was closed.
+    /// Empty when the API sends `null` or omits it.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub equity: Vec<Option<f64>>,
+    /// Unix timestamps (seconds), one per `equity` value. Empty when the API
+    /// omits them.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub timestamp: Vec<i64>,
+}
+
+/// An in-memory price alert for a single watchlist symbol.
+///
+/// Both bounds are optional; a symbol can have an upper bound, a lower bound,
+/// or both simultaneously.  Alerts and their triggered state are persisted
+/// to disk so a restart doesn't re-fire a bell for a breach that was already
+/// acknowledged.
+///
+/// The alert fires when a real-time quote crosses the threshold: the status bar
+/// flashes a message and the terminal bell (`\x07`) is written to stdout.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PriceAlert {
+    /// Trigger when the ask or mid price rises **above** this threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub above: Option<f64>,
+    /// Trigger when the ask or mid price falls **below** this threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub below: Option<f64>,
+    /// Tracks whether the "above" alert has already fired, so it doesn't
+    /// re-trigger on every subsequent tick above the threshold (including
+    /// across restarts). Resets when the price retreats below the threshold.
+    #[serde(default)]
+    pub above_triggered: bool,
+    /// Tracks whether the "below" alert has already fired. Resets when the
+    /// price retreats above the threshold.
+    #[serde(default)]
+    pub below_triggered: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,683 +1707,4 @@ mod tests {
         assert_eq!(v["stop_price"], "96.00");
         assert_eq!(serde_json::from_value::<Order>(v).unwrap(), o);
     }
-}
-
-/// Snapshot of account balances and status from `GET /account`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct AccountInfo {
-    /// Account status (e.g., `"ACTIVE"`).
-    pub status: String,
-    /// Total account equity.
-    #[serde(with = "money")]
-    pub equity: Decimal,
-    /// Account equity at the close of the previous trading day, used to
-    /// compute Day P&L. `None` when the API omits it.
-    #[serde(default, with = "money_opt")]
-    pub last_equity: Option<Decimal>,
-    /// Buying power available for new orders.
-    #[serde(with = "money")]
-    pub buying_power: Decimal,
-    /// Cash balance; negative when the account is on margin.
-    #[serde(with = "money")]
-    pub cash: Decimal,
-    /// Total long market value of all positions.
-    #[serde(with = "money")]
-    pub long_market_value: Decimal,
-    /// Total short market value of all positions. `None` when the API omits it.
-    #[serde(default, with = "money_opt")]
-    pub short_market_value: Option<Decimal>,
-    /// Number of day trades made in the rolling 5-business-day window.
-    /// Absent from some API responses, in which case the count is unknown.
-    #[serde(default)]
-    pub daytrade_count: Option<u32>,
-    /// Whether the account has been flagged as a pattern day trader.
-    /// Absent from some API responses, in which case the flag is unknown.
-    #[serde(default)]
-    pub pattern_day_trader: Option<bool>,
-    /// Account currency (typically `"USD"`).
-    pub currency: String,
-    /// Total portfolio value; may be absent on some account types.
-    #[serde(default, with = "money_opt")]
-    pub portfolio_value: Option<Decimal>,
-    /// Unique account identifier (e.g. `"PA1234567"` for paper accounts).
-    #[serde(default)]
-    pub account_number: String,
-}
-
-/// A single open or closed position held in the account.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Position {
-    /// Ticker symbol (e.g., `"AAPL"`).
-    pub symbol: String,
-    /// Number of shares held (positive = long, may be fractional).
-    #[serde(with = "money")]
-    pub qty: Decimal,
-    /// Average cost basis per share.
-    #[serde(with = "money")]
-    pub avg_entry_price: Decimal,
-    /// Current price per share.
-    #[serde(with = "money")]
-    pub current_price: Decimal,
-    /// Current market value of the entire position.
-    #[serde(with = "money")]
-    pub market_value: Decimal,
-    /// Total unrealised profit/loss.
-    #[serde(with = "money")]
-    pub unrealized_pl: Decimal,
-    /// Total unrealised profit/loss as a ratio (`0.20` is 20%).
-    #[serde(with = "money")]
-    pub unrealized_plpc: Decimal,
-    /// Position side: `"long"` or `"short"`.
-    pub side: String,
-    /// Asset class (e.g., `"us_equity"`, `"crypto"`).
-    #[serde(default)]
-    pub asset_class: String,
-}
-
-/// An order placed with the broker (open, filled, cancelled, etc.).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Order {
-    /// Unique order ID assigned by Alpaca.
-    pub id: OrderId,
-    /// The ID given in [`OrderRequest::client_order_id`], or one Alpaca
-    /// generated when none was given.
-    #[serde(default)]
-    pub client_order_id: Option<String>,
-    /// Ticker symbol the order is for.
-    pub symbol: String,
-    /// Order direction: `"buy"` or `"sell"`.
-    pub side: String,
-    /// Share quantity, possibly fractional. Mutually exclusive with `notional`.
-    #[serde(default, with = "money_opt")]
-    pub qty: Option<Decimal>,
-    /// Dollar notional amount. Mutually exclusive with `qty`.
-    #[serde(default, with = "money_opt")]
-    pub notional: Option<Decimal>,
-    /// Order type: `"market"`, `"limit"`, etc.
-    pub order_type: String,
-    /// Limit price for limit orders; absent for market orders.
-    #[serde(default, with = "money_opt")]
-    pub limit_price: Option<Decimal>,
-    /// The price a `stop` or `stop_limit` order triggers at; `None` for other
-    /// order types, or when the API sends `null`, an empty string or nothing.
-    #[serde(default, with = "money_opt")]
-    pub stop_price: Option<Decimal>,
-    /// Current order status (e.g., `"new"`, `"filled"`, `"canceled"`).
-    pub status: String,
-    /// ISO 8601 timestamp of when the order was submitted.
-    #[serde(default)]
-    pub submitted_at: Option<String>,
-    /// ISO 8601 timestamp of when the order was fully filled.
-    #[serde(default)]
-    pub filled_at: Option<String>,
-    /// Number of shares filled so far.
-    #[serde(with = "money")]
-    pub filled_qty: Decimal,
-    /// Average price at which the order was filled; `None` if not yet filled.
-    #[serde(default, with = "money_opt")]
-    pub filled_avg_price: Option<Decimal>,
-    /// Time-in-force: `"day"`, `"gtc"`, etc.
-    pub time_in_force: String,
-}
-
-/// Direction of an order.
-#[derive(Debug, Clone, PartialEq, Copy, Eq)]
-pub enum OrderSide {
-    /// Buy (long) order.
-    Buy,
-    /// Sell (short or close-long) order.
-    Sell,
-}
-
-impl OrderSide {
-    /// Returns the lowercase API string for this side: `"buy"` or `"sell"`.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            OrderSide::Buy => "buy",
-            OrderSide::Sell => "sell",
-        }
-    }
-}
-
-/// Execution type of an order.
-#[derive(Debug, Clone, PartialEq, Copy, Eq)]
-pub enum OrderType {
-    /// Execute immediately at the best available price.
-    Market,
-    /// Execute only at the specified limit price or better.
-    Limit,
-}
-
-impl OrderType {
-    /// Returns the lowercase API string: `"market"` or `"limit"`.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            OrderType::Market => "market",
-            OrderType::Limit => "limit",
-        }
-    }
-}
-
-/// How long an order remains active before it is automatically cancelled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimeInForce {
-    /// Active only for the current trading day.
-    Day,
-    /// Active until explicitly cancelled (Good Till Cancelled).
-    Gtc,
-}
-
-impl TimeInForce {
-    /// Returns the lowercase API string: `"day"` or `"gtc"`.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            TimeInForce::Day => "day",
-            TimeInForce::Gtc => "gtc",
-        }
-    }
-}
-
-/// Take-profit leg for a bracket order.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
-pub struct TakeProfitLeg {
-    /// Limit price at which the take-profit leg executes.
-    #[serde(serialize_with = "money::serialize")]
-    pub limit_price: Decimal,
-}
-
-/// Stop-loss leg for a bracket order.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
-pub struct StopLossLeg {
-    /// Stop trigger price for the stop-loss leg.
-    #[serde(serialize_with = "money::serialize")]
-    pub stop_price: Decimal,
-    /// Optional limit price; when set the SL leg becomes a stop-limit order.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "money_opt::serialize"
-    )]
-    pub limit_price: Option<Decimal>,
-}
-
-/// Request body sent to `POST /orders`.
-///
-/// Either `qty` or `notional` must be set; not both.
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
-pub struct OrderRequest {
-    /// Ticker symbol to trade.
-    pub symbol: String,
-    /// Share quantity, possibly fractional; omitted when using notional.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "money_opt::serialize"
-    )]
-    pub qty: Option<Decimal>,
-    /// Dollar notional; omitted when using share quantity.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "money_opt::serialize"
-    )]
-    pub notional: Option<Decimal>,
-    /// Order direction — `"buy"` or `"sell"`.
-    pub side: String,
-    /// Order type — `"market"`, `"limit"`, `"stop"`, `"stop_limit"`, `"trailing_stop"`.
-    #[serde(rename = "type")]
-    pub order_type: String,
-    /// Time-in-force — `"day"`, `"gtc"`, etc.
-    pub time_in_force: String,
-    /// Required for limit and stop-limit orders; omitted otherwise.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "money_opt::serialize"
-    )]
-    pub limit_price: Option<Decimal>,
-    /// Required for stop and stop-limit orders; omitted otherwise.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "money_opt::serialize"
-    )]
-    pub stop_price: Option<Decimal>,
-    /// Dollar trail amount for trailing-stop orders; mutually exclusive with `trail_percent`.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "money_opt::serialize"
-    )]
-    pub trail_price: Option<Decimal>,
-    /// Percentage trail for trailing-stop orders; mutually exclusive with `trail_price`.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "money_opt::serialize"
-    )]
-    pub trail_percent: Option<Decimal>,
-    /// Allow execution during extended hours (pre/after-market); only valid for limit orders.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extended_hours: Option<bool>,
-    /// Order class — `"bracket"` for bracket orders; omitted for simple orders.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub order_class: Option<String>,
-    /// Take-profit leg; required when `order_class` is `"bracket"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub take_profit: Option<TakeProfitLeg>,
-    /// Stop-loss leg; required when `order_class` is `"bracket"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop_loss: Option<StopLossLeg>,
-    /// Your own unique ID for the order; Alpaca generates one when omitted.
-    ///
-    /// Set it to be able to find the order again with
-    /// [`AlpacaClient::get_order_by_client_order_id`] when the submission fails
-    /// without an answer.
-    ///
-    /// [`AlpacaClient::get_order_by_client_order_id`]: crate::client::AlpacaClient::get_order_by_client_order_id
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_order_id: Option<String>,
-}
-
-/// Current market clock from `GET /clock`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct MarketClock {
-    /// `true` if the primary US equity market is currently open.
-    pub is_open: bool,
-    /// ISO 8601 timestamp of the next market open.
-    pub next_open: String,
-    /// ISO 8601 timestamp of the next market close.
-    pub next_close: String,
-    /// Current server timestamp in ISO 8601 format.
-    pub timestamp: String,
-}
-
-/// The current trading session state derived from [`MarketClock`] fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MarketState {
-    /// Primary session — 9:30 AM – 4:00 PM ET.
-    Open,
-    /// Pre-market session — up to 4 hours before the next open.
-    PreMarket,
-    /// After-hours session — between close and ~20 hours before next open.
-    AfterHours,
-    /// Market is closed (overnight / weekend).
-    Closed,
-}
-
-impl MarketState {
-    /// Display string shown in the header.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            MarketState::Open => "OPEN",
-            MarketState::PreMarket => "PRE-MARKET",
-            MarketState::AfterHours => "AFTER-HOURS",
-            MarketState::Closed => "CLOSED",
-        }
-    }
-}
-
-impl MarketClock {
-    /// Derive the current [`MarketState`] from the clock's fields.
-    ///
-    /// Decision tree:
-    /// 1. `is_open == true` → [`MarketState::Open`]
-    /// 2. Parse `timestamp` (current ET time) and `next_open` (next session open).
-    /// 3. `time_to_open ≤ 4 h` → [`MarketState::PreMarket`]  (pre-market starts ~4 AM)
-    /// 4. `4 h < time_to_open ≤ 20 h` → [`MarketState::AfterHours`]  (same trading day, ~4–8 PM ET)
-    /// 5. Otherwise → [`MarketState::Closed`]  (overnight / weekend gap > 20 h)
-    ///
-    /// Falls back to [`MarketState::Closed`] when the timestamp strings cannot be parsed.
-    pub fn market_state(&self) -> MarketState {
-        if self.is_open {
-            return MarketState::Open;
-        }
-        let now = DateTime::parse_from_rfc3339(&self.timestamp).ok();
-        let next_open = DateTime::parse_from_rfc3339(&self.next_open).ok();
-        match (now, next_open) {
-            (Some(now), Some(open)) => {
-                let secs = (open - now).num_seconds();
-                if secs <= 0 {
-                    // next_open is in the past — shouldn't happen normally
-                    MarketState::Closed
-                } else if secs <= 4 * 3600 {
-                    MarketState::PreMarket
-                } else if secs <= 20 * 3600 {
-                    MarketState::AfterHours
-                } else {
-                    MarketState::Closed
-                }
-            }
-            _ => MarketState::Closed,
-        }
-    }
-
-    /// Human-readable time until the next session boundary relative to `now`:
-    /// `"closes in 2h 14m"` while open, `"opens in 17h 5m"` otherwise.
-    ///
-    /// Returns `None` when the target timestamp cannot be parsed or is not in
-    /// the future (e.g. a stale clock between polls).
-    pub fn countdown(&self, now: DateTime<Utc>) -> Option<String> {
-        let (verb, target) = if self.is_open {
-            ("closes", &self.next_close)
-        } else {
-            ("opens", &self.next_open)
-        };
-        let target = DateTime::parse_from_rfc3339(target)
-            .ok()?
-            .with_timezone(&Utc);
-        let secs = (target - now).num_seconds();
-        if secs <= 0 {
-            return None;
-        }
-        let (mins, hours, days) = (secs / 60 % 60, secs / 3600 % 24, secs / 86400);
-        let span = if days > 0 {
-            format!("{days}d {hours}h")
-        } else if hours > 0 {
-            format!("{hours}h {mins}m")
-        } else if mins > 0 {
-            format!("{mins}m")
-        } else {
-            "<1m".to_string()
-        };
-        Some(format!("{verb} in {span}"))
-    }
-}
-
-/// Latest NBBO quote for a symbol from the market data stream.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Quote {
-    /// Ticker symbol this quote is for.
-    pub symbol: String,
-    /// Ask price (best offer), absent before the first quote arrives.
-    #[serde(default)]
-    pub ap: Option<f64>,
-    /// Bid price (best bid), absent before the first quote arrives.
-    #[serde(default)]
-    pub bp: Option<f64>,
-    /// Ask size in round lots.
-    #[serde(default)]
-    pub as_: Option<u64>,
-    /// Bid size in round lots.
-    #[serde(default)]
-    pub bs: Option<u64>,
-}
-
-/// Brief watchlist descriptor returned by `GET /watchlists`.
-///
-/// For the full asset list use [`Watchlist`] via [`AlpacaClient::get_watchlist`].
-///
-/// [`AlpacaClient::get_watchlist`]: crate::client::AlpacaClient::get_watchlist
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WatchlistSummary {
-    /// Unique watchlist identifier.
-    pub id: WatchlistId,
-    /// Human-readable watchlist name.
-    pub name: String,
-}
-
-/// Full watchlist including its constituent assets.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Watchlist {
-    /// Unique watchlist identifier.
-    pub id: WatchlistId,
-    /// Human-readable watchlist name.
-    pub name: String,
-    /// Ordered list of assets in this watchlist; empty when the API sends
-    /// `null` or omits it.
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub assets: Vec<Asset>,
-}
-
-/// An individual asset returned inside a [`Watchlist`] or from `GET /assets`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Asset {
-    /// Unique asset identifier.
-    pub id: AssetId,
-    /// Ticker symbol (e.g., `"AAPL"`).
-    pub symbol: String,
-    /// Full company or asset name.
-    pub name: String,
-    /// Exchange on which the asset trades (e.g., `"NASDAQ"`).
-    pub exchange: String,
-    /// Asset class (e.g., `"us_equity"`, `"crypto"`).
-    #[serde(rename = "class")]
-    pub asset_class: String,
-    /// Whether the asset is currently tradable via the API.
-    pub tradable: bool,
-    /// Whether the asset can be sold short.
-    pub shortable: bool,
-    /// Whether fractional-share quantities are supported.
-    pub fractionable: bool,
-    /// Whether the asset is easy to borrow for shorting.
-    #[serde(default)]
-    pub easy_to_borrow: bool,
-}
-
-/// A single OHLCV bar returned inside a [`Snapshot`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SnapshotBar {
-    /// Opening price for this bar.
-    #[serde(default)]
-    pub o: f64,
-    /// High price for this bar.
-    #[serde(default)]
-    pub h: f64,
-    /// Low price for this bar.
-    #[serde(default)]
-    pub l: f64,
-    /// Closing price for this bar.
-    pub c: f64,
-    /// Volume traded during this bar.
-    pub v: f64,
-}
-
-/// A single 1-minute OHLCV bar from `GET /v2/stocks/{symbol}/bars`.
-///
-/// Only the close price is stored for use in the intraday sparkline.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MinuteBar {
-    /// Closing price for this 1-minute bar.
-    pub c: f64,
-}
-
-/// Deserialize a JSON `null` as an empty list.
-///
-/// The data API answers `"bars": null`, not `[]`, when nothing matches the
-/// request (for example today's UTC date before the first IEX print).
-fn null_as_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-/// Response wrapper for `GET /v2/stocks/{symbol}/bars`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BarsResponse {
-    /// Ordered list of 1-minute bars for the requested symbol and date range.
-    ///
-    /// Empty when the API returns `null` or omits the field.
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub bars: Vec<MinuteBar>,
-    /// Opaque token to fetch the next page; `None` when all bars have been returned.
-    #[serde(default)]
-    pub next_page_token: Option<String>,
-}
-
-/// One news article from `GET /v1beta1/news`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NewsArticle {
-    /// Article headline.
-    pub headline: String,
-    /// Publisher name (e.g. `"Benzinga"`); empty when the API omits it.
-    #[serde(default)]
-    pub source: String,
-    /// Publication time as an RFC 3339 timestamp.
-    pub created_at: String,
-    /// Link to the full article, when the API provides one.
-    #[serde(default)]
-    pub url: Option<String>,
-}
-
-/// Response wrapper for `GET /v1beta1/news`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NewsResponse {
-    /// Articles, newest first; empty when the API sends `null` or omits it.
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub news: Vec<NewsArticle>,
-}
-
-/// A corporate action to adjust historical bars for, so that a series does not
-/// jump where one happened. See
-/// [`AlpacaClient::get_historical_bars_adjusted`].
-///
-/// [`AlpacaClient::get_historical_bars_adjusted`]: crate::client::AlpacaClient::get_historical_bars_adjusted
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Adjustment {
-    /// No adjustment: prices as they traded. Alpaca's default.
-    Raw,
-    /// Forward and reverse stock splits, in price and volume.
-    Split,
-    /// Cash dividends.
-    Dividend,
-    /// Spin-offs.
-    SpinOff,
-    /// Splits, dividends and spin-offs.
-    All,
-}
-
-impl Adjustment {
-    /// The value Alpaca expects in the `adjustment` query parameter.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Adjustment::Raw => "raw",
-            Adjustment::Split => "split",
-            Adjustment::Dividend => "dividend",
-            Adjustment::SpinOff => "spin-off",
-            Adjustment::All => "all",
-        }
-    }
-}
-
-/// One full OHLCV bar returned by the historical bars endpoint.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HistoricalBar {
-    /// RFC-3339 timestamp for the start of the bar.
-    #[serde(rename = "t")]
-    pub timestamp: String,
-    /// Opening price.
-    #[serde(rename = "o")]
-    pub open: f64,
-    /// High price.
-    #[serde(rename = "h")]
-    pub high: f64,
-    /// Low price.
-    #[serde(rename = "l")]
-    pub low: f64,
-    /// Closing price.
-    #[serde(rename = "c")]
-    pub close: f64,
-    /// Volume (number of shares traded).
-    #[serde(rename = "v")]
-    pub volume: f64,
-    /// Volume-weighted average price for the bar.
-    #[serde(rename = "vw")]
-    pub vwap: f64,
-    /// Number of trades in the bar.
-    #[serde(rename = "n")]
-    pub trade_count: u64,
-}
-
-/// Paginated response wrapper for `GET /v2/stocks/{symbol}/bars`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HistoricalBarsResponse {
-    /// Bars for this page, in chronological order.
-    ///
-    /// Empty when the API returns `null` or omits the field.
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub bars: Vec<HistoricalBar>,
-    /// Opaque token to fetch the next page; `None` when all bars have been returned.
-    #[serde(default)]
-    pub next_page_token: Option<String>,
-}
-
-/// Latest trade returned inside a [`Snapshot`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SnapshotTrade {
-    /// Price of the most recent trade.
-    pub p: f64,
-}
-
-/// Latest quote returned inside a [`Snapshot`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SnapshotQuote {
-    /// Best ask price, if available.
-    #[serde(default)]
-    pub ap: Option<f64>,
-    /// Best bid price, if available.
-    #[serde(default)]
-    pub bp: Option<f64>,
-}
-
-/// Latest market snapshot for a symbol from `GET /v2/stocks/snapshots`.
-///
-/// Contains the latest trade/quote (for current price), today's daily bar
-/// (for volume), and the previous day's bar (for computing Change%).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Snapshot {
-    /// Most recent trade.  Present in all snapshot responses; used as the
-    /// price source when no real-time WebSocket quote is available.
-    #[serde(rename = "latestTrade", default)]
-    pub latest_trade: Option<SnapshotTrade>,
-    /// Most recent quote (ask/bid).  Preferred over `latest_trade` when
-    /// both are present because it reflects the current spread.
-    #[serde(rename = "latestQuote", default)]
-    pub latest_quote: Option<SnapshotQuote>,
-    /// Today's daily bar (aggregated from market open to the latest bar).
-    #[serde(rename = "dailyBar", default)]
-    pub daily_bar: Option<SnapshotBar>,
-    /// Previous trading day's closing bar.
-    #[serde(rename = "prevDailyBar", default)]
-    pub prev_daily_bar: Option<SnapshotBar>,
-}
-
-/// Response from `GET /v2/account/portfolio/history`.
-///
-/// The `equity` array contains one value per time bucket; entries are `null`
-/// when the market was closed during that interval.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PortfolioHistory {
-    /// Dollar equity values per time bucket; `None` means market was closed.
-    /// Empty when the API sends `null` or omits it.
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub equity: Vec<Option<f64>>,
-    /// Unix timestamps (seconds), one per `equity` value. Empty when the API
-    /// omits them.
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub timestamp: Vec<i64>,
-}
-
-/// An in-memory price alert for a single watchlist symbol.
-///
-/// Both bounds are optional; a symbol can have an upper bound, a lower bound,
-/// or both simultaneously.  Alerts and their triggered state are persisted
-/// to disk so a restart doesn't re-fire a bell for a breach that was already
-/// acknowledged.
-///
-/// The alert fires when a real-time quote crosses the threshold: the status bar
-/// flashes a message and the terminal bell (`\x07`) is written to stdout.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct PriceAlert {
-    /// Trigger when the ask or mid price rises **above** this threshold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub above: Option<f64>,
-    /// Trigger when the ask or mid price falls **below** this threshold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub below: Option<f64>,
-    /// Tracks whether the "above" alert has already fired, so it doesn't
-    /// re-trigger on every subsequent tick above the threshold (including
-    /// across restarts). Resets when the price retreats below the threshold.
-    #[serde(default)]
-    pub above_triggered: bool,
-    /// Tracks whether the "below" alert has already fired. Resets when the
-    /// price retreats above the threshold.
-    #[serde(default)]
-    pub below_triggered: bool,
 }
