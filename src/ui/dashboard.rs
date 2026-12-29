@@ -334,10 +334,9 @@ mod tests {
 
     #[test]
     fn status_bar_shows_front_of_queue() {
-        use crate::app::StatusMessage;
         let mut app = make_test_app();
-        app.push_status(StatusMessage::persistent("First"));
-        app.push_status(StatusMessage::persistent("Second"));
+        app.push_transient_status("First");
+        app.push_transient_status("Second");
         let output = render_status_to_string(&app);
         assert!(
             output.contains("First"),

@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use crate::app::{App, Modal, PrefsState, StatusMessage, Tab};
+use crate::app::{App, Modal, PrefsState, StatusMessage, Tab, REFRESHING_STATUS};
 use crate::clipboard;
 use crate::commands::Command;
 use crate::events::{Event, StreamKind};
@@ -101,6 +101,9 @@ pub fn update(app: &mut App, event: Event) {
                 app.orders.insert(0, o);
             }
         }
+        // Sent after a manual refresh: only "Refreshing…" is finished with, so
+        // an error from that refresh or the action before it stays up.
+        Event::StatusMsg(msg) if msg.is_empty() => app.clear_status(REFRESHING_STATUS),
         Event::StatusMsg(msg) => app.push_status(StatusMessage::persistent(msg)),
         Event::StreamConnected(kind) => match kind {
             StreamKind::Market => {
@@ -174,6 +177,15 @@ pub fn update(app: &mut App, event: Event) {
                         app.status_queue.pop_front();
                     }
                     _ => break,
+                }
+            }
+            // A persistent message that waited its turn gets the usual time on
+            // screen, then makes way for whatever is queued behind it.
+            let waiting = app.status_queue.len() > 1;
+            let ttl = app.prefs.status_ttl();
+            if let Some(front) = app.status_queue.front_mut() {
+                if waiting && front.expires_at.is_none() {
+                    front.expires_at = Some(Instant::now() + ttl);
                 }
             }
             // Periodically re-fetch intraday bars while a symbol/position-detail modal is open.
@@ -309,7 +321,7 @@ fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) {
         KeyCode::Char('r') => {
             // The closed-order history is not part of the poll; reload it on demand.
             app.history.invalidate();
-            app.push_transient_status("Refreshing…");
+            app.push_transient_status(REFRESHING_STATUS);
             app.refresh_notify.notify_one();
         }
         KeyCode::Char('T') => {
@@ -584,6 +596,7 @@ fn evaluate_price_alert(app: &mut App, q: &crate::types::Quote) {
 mod tests {
     use super::*;
     use crate::app::test_helpers::*;
+    use crate::app::LOADING_STATUS;
     use crate::app::{Modal, OrdersSubTab, Tab};
     use crate::commands::Command;
     use crate::events::{Event, StreamKind};
@@ -1080,6 +1093,69 @@ mod tests {
     }
 
     #[test]
+    fn message_pushed_after_startup_becomes_visible() {
+        let mut app = make_test_app();
+        app.push_status(StatusMessage::persistent(LOADING_STATUS));
+        update(&mut app, Event::StatusMsg("Order submitted".into()));
+        assert_eq!(app.current_status_text(), "Order submitted");
+    }
+
+    #[test]
+    fn loading_clears_when_the_first_refresh_completes() {
+        let mut app = make_test_app();
+        app.push_status(StatusMessage::persistent(LOADING_STATUS));
+        update(&mut app, Event::FetchStarted);
+        update(&mut app, Event::FetchStarted);
+        update(&mut app, Event::FetchComplete);
+        assert_eq!(app.current_status_text(), LOADING_STATUS);
+        update(&mut app, Event::FetchComplete);
+        assert_eq!(app.current_status_text(), "");
+    }
+
+    #[test]
+    fn empty_status_msg_keeps_an_error_and_clears_refreshing() {
+        let mut app = make_test_app();
+        update(&mut app, Event::StatusMsg("Order error: rejected".into()));
+        update(&mut app, Event::StatusMsg(String::new()));
+        assert_eq!(app.current_status_text(), "Order error: rejected");
+
+        app.status_queue.clear();
+        app.push_transient_status(REFRESHING_STATUS);
+        update(&mut app, Event::StatusMsg(String::new()));
+        assert_eq!(app.current_status_text(), "");
+    }
+
+    #[test]
+    fn queued_persistent_message_is_shown_before_it_can_be_replaced() {
+        let mut app = make_test_app();
+        app.push_transient_status("Submitting order…");
+        update(&mut app, Event::StatusMsg("Order error: rejected".into()));
+        update(&mut app, Event::StatusMsg("Positions error: 500".into()));
+        let queued: Vec<_> = app.status_queue.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(
+            queued,
+            [
+                "Submitting order…",
+                "Order error: rejected",
+                "Positions error: 500"
+            ]
+        );
+    }
+
+    #[test]
+    fn surfaced_persistent_message_yields_to_the_one_behind_it() {
+        let mut app = make_test_app();
+        app.status_queue
+            .push_back(StatusMessage::persistent("Order error: rejected"));
+        app.status_queue
+            .push_back(StatusMessage::persistent("Positions error: 500"));
+        update(&mut app, Event::Tick);
+        assert_eq!(app.current_status_text(), "Order error: rejected");
+        let expiry = app.status_queue.front().and_then(|m| m.expires_at);
+        assert!(expiry.is_some(), "it must expire so the next one is shown");
+    }
+
+    #[test]
     fn status_queue_multiple_messages_display_first_then_second() {
         use crate::app::StatusMessage;
         use std::time::{Duration, Instant};
@@ -1101,13 +1177,14 @@ mod tests {
     #[test]
     fn status_queue_cap_drops_oldest_when_full() {
         use crate::app::StatusMessage;
+        const TTL: std::time::Duration = std::time::Duration::from_secs(60);
         let mut app = make_test_app();
         for i in 0..5 {
-            app.push_status(StatusMessage::persistent(format!("msg{i}")));
+            app.push_status(StatusMessage::with_ttl(format!("msg{i}"), TTL));
         }
         assert_eq!(app.status_queue.len(), 5);
         // Pushing a 6th should drop the oldest (msg0) and keep msg1..msg5.
-        app.push_status(StatusMessage::persistent("msg5"));
+        app.push_status(StatusMessage::with_ttl("msg5", TTL));
         assert_eq!(app.status_queue.len(), 5);
         // The oldest "msg0" should be gone; the front is now "msg1".
         assert_eq!(app.current_status_text(), "msg1");

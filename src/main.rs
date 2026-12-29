@@ -225,7 +225,7 @@ async fn main() -> anyhow::Result<()> {
         symbol_tx,
     );
     // Show "Loading…" while initial data is being fetched.
-    app.push_status(app::StatusMessage::persistent("Loading…"));
+    app.push_status(app::StatusMessage::persistent(app::LOADING_STATUS));
 
     // Event channel
     let (tx, mut rx) = mpsc::channel::<Event>(256);
@@ -500,7 +500,7 @@ fn switch_account(
     let (command_tx, command_rx) = mpsc::channel::<alpaca_trader_rs::commands::Command>(8);
     let (symbol_tx, symbol_rx) = watch::channel::<Vec<String>>(vec![]);
     app.reset_for_account_switch(config.clone(), command_tx, symbol_tx);
-    app.push_status(app::StatusMessage::persistent("Loading…"));
+    app.push_status(app::StatusMessage::persistent(app::LOADING_STATUS));
 
     *session_cancel = spawn_session(
         &config,
