@@ -421,8 +421,57 @@ impl AlpacaClient {
     /// [`Error::Incomplete`] if the end of the list cannot be reached. A partial
     /// list is never returned.
     pub async fn get_orders(&self, status: &str) -> Result<Vec<Order>> {
+        self.all_orders(status, None).await
+    }
+
+    /// Fetch every order with `status` for `symbols` (`GET /orders`), newest
+    /// first. Returns an empty list, without a request, if `symbols` has no
+    /// non-blank entry.
+    ///
+    /// Use this to find a bracket order's stop-loss once the entry has filled.
+    /// That leg is `held`, which `"open"` leaves out; `"all"` returns it as an
+    /// order of its own.
+    ///
+    /// `"all"` also returns cancelled, filled and expired orders, and `held`
+    /// alone does not identify a working stop: filter on [`Order::side`],
+    /// [`Order::stop_price`] and [`Order::status`]. A bracket's legs exist
+    /// before its entry fills, so check that there is a position too.
+    ///
+    /// Reads as many pages of 500 as it takes. For `"closed"` and `"all"` that
+    /// is the whole order history of those symbols.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Incomplete`] if the end of the list cannot be reached. A partial
+    /// list is never returned.
+    pub async fn get_orders_for_symbols(
+        &self,
+        status: &str,
+        symbols: &[String],
+    ) -> Result<Vec<Order>> {
+        // An empty `symbols` parameter would not filter at all.
+        let symbols = symbols
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.all_orders(status, Some(&symbols)).await
+    }
+
+    /// Read `/orders` to its end, or fail with [`Error::Incomplete`].
+    async fn all_orders(&self, status: &str, symbols: Option<&str>) -> Result<Vec<Order>> {
         let (orders, end) = self
-            .walk_orders(status, ORDERS_PAGE_SIZE, u32::MAX, Cursor::Overlapping)
+            .walk_orders(
+                status,
+                symbols,
+                ORDERS_PAGE_SIZE,
+                u32::MAX,
+                Cursor::Overlapping,
+            )
             .await?;
         if end == WalkEnd::ShortPage {
             Ok(orders)
@@ -450,15 +499,17 @@ impl AlpacaClient {
         max_pages: u32,
     ) -> Result<(Vec<Order>, bool)> {
         let (orders, end) = self
-            .walk_orders("closed", page_size, max_pages, Cursor::Exclusive)
+            .walk_orders("closed", None, page_size, max_pages, Cursor::Exclusive)
             .await?;
         Ok((orders, end == WalkEnd::PageCap))
     }
 
     /// Page through `/orders` with `status`, newest first, de-duplicated by id.
+    /// `symbols` is a comma-separated filter, or `None` for every symbol.
     async fn walk_orders(
         &self,
         status: &str,
+        symbols: Option<&str>,
         page_size: u32,
         max_pages: u32,
         cursor: Cursor,
@@ -474,6 +525,9 @@ impl AlpacaClient {
                 ("direction", "desc"),
                 ("limit", limit.as_str()),
             ];
+            if let Some(s) = symbols {
+                query.push(("symbols", s));
+            }
             if let Some(u) = until.as_deref() {
                 query.push(("until", u));
             }
@@ -2335,6 +2389,72 @@ mod tests {
         let err = client.get_orders("open").await.unwrap_err();
 
         assert_eq!(err.status(), Some(422));
+    }
+
+    #[tokio::test]
+    async fn get_orders_for_symbols_filters_every_page() {
+        let server = MockServer::start().await;
+        let pages = [
+            (None, order_run(0, 500)),
+            (Some(just_after_run_time(499)), order_run(499, 4)),
+        ];
+        for (until, body) in pages {
+            let mock = Mock::given(method("GET"))
+                .and(path("/orders"))
+                .and(wiremock::matchers::query_param("status", "all"))
+                .and(wiremock::matchers::query_param("symbols", "AAPL,BTC/USD"));
+            let mock = match until {
+                Some(u) => mock.and(wiremock::matchers::query_param("until", u)),
+                None => mock.and(wiremock::matchers::query_param_is_missing("until")),
+            };
+            mock.respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let symbols = [" AAPL".to_owned(), String::new(), "BTC/USD".to_owned()];
+        let orders = client
+            .get_orders_for_symbols("all", &symbols)
+            .await
+            .unwrap();
+
+        assert_eq!(orders.len(), 503);
+    }
+
+    #[tokio::test]
+    async fn get_orders_for_symbols_sends_nothing_without_a_symbol() {
+        let server = MockServer::start().await;
+        let client = AlpacaClient::new(paper_config(server.uri()));
+
+        for symbols in [vec![], vec![String::new(), "  ".to_owned()]] {
+            let orders = client
+                .get_orders_for_symbols("all", &symbols)
+                .await
+                .unwrap();
+            assert!(orders.is_empty());
+        }
+
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_orders_for_symbols_errors_rather_than_returning_part_of_the_list() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/orders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(order_run(0, 500)))
+            .mount(&server)
+            .await;
+
+        let client = AlpacaClient::new(paper_config(server.uri()));
+        let err = client
+            .get_orders_for_symbols("all", &["AAPL".to_owned()])
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, Error::Incomplete { fetched: 500 }), "{err:?}");
     }
 
     #[test]

@@ -7,6 +7,14 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Orders by symbol** (#285) — `AlpacaClient::get_orders_for_symbols` reads every order with a status for the given symbols. With `"all"` it finds a bracket order's `held` stop-loss leg, which `"open"` leaves out, without reading the whole order history.
+
+---
+
 ## [1.2.0] — 2026-12-05
 
 A reliability release: the account stream now works on paper, requests and stream connections can no longer hang, and order listing returns everything. The library gains order lookup by your own ID and adjusted historical bars. **Several behaviours change for library users**; read *Changed (library API)* before upgrading.
