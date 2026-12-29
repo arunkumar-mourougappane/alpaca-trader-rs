@@ -159,6 +159,7 @@ impl AlpacaClient {
     // Positions & orders
     pub async fn get_positions(&self) -> Result<Vec<Position>>;
     pub async fn get_orders(&self, status: &str) -> Result<Vec<Order>>;
+    pub async fn get_orders_for_symbols(&self, status: &str, symbols: &[String]) -> Result<Vec<Order>>;
     pub async fn submit_order(&self, req: &OrderRequest) -> Result<Order>;
     pub async fn cancel_order(&self, order_id: &str) -> Result<()>;
 
@@ -453,6 +454,7 @@ Controlled by the `--paper` CLI flag. The binary defaults to **live**. All downs
 | GET | `/v2/account` | `get_account()` |
 | GET | `/v2/positions` | `get_positions()` |
 | GET | `/v2/orders?status=all` | `get_orders(status)` |
+| GET | `/v2/orders?status=all&symbols=…` | `get_orders_for_symbols(status, symbols)` |
 | POST | `/v2/orders` | `submit_order(req)` |
 | DELETE | `/v2/orders/{id}` | `cancel_order(id)` |
 | GET | `/v2/clock` | `get_clock()` |

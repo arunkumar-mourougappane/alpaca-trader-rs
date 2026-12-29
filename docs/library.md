@@ -17,7 +17,7 @@ tokio = { version = "1", features = ["full"] }
 | Module | Exposed items |
 |---|---|
 | `config` | `AlpacaConfig`, `AlpacaEnv` |
-| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
+| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_orders_for_symbols()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
 | `types` | `AccountInfo`, `Position`, `Order`, `OrderRequest`, `OrderSide`, `OrderType`, `TimeInForce`, `Adjustment`, `Quote`, `MarketClock`, `Watchlist`, `WatchlistSummary`, `Asset`, `Decimal`, `OrderId`, `WatchlistId`, `AssetId` |
 | `error` | `Error`, `Result` |
 | `retry` | `RetryPolicy` |
@@ -127,6 +127,19 @@ for o in &orders {
 `get_orders` reads every page. For `"closed"` or `"all"` that is the whole order history;
 `get_closed_orders(page_size, max_pages)` reads a bounded part of it.
 
+Once a bracket order's entry has filled, its stop-loss leg is `held`, which `"open"`
+leaves out. Ask for `"all"` by symbol. The result also has the take-profit leg and
+cancelled, filled and expired orders, so filter for a sell stop that is still resting.
+A bracket's legs exist before its entry fills, so check that there is a position too:
+
+```rust
+let symbols = ["AAPL".to_string()];
+let orders = client.get_orders_for_symbols("all", &symbols).await?;
+let stops = orders.iter().filter(|o| {
+    o.side == "sell" && o.stop_price.is_some() && matches!(o.status.as_str(), "held" | "new")
+});
+```
+
 ### Fetch historical bars
 
 ```rust
@@ -218,7 +231,7 @@ match client.get_account().await {
 | `Api { status, message }` | any other non-success status; `message` is Alpaca's own. A 403 is a refusal such as insufficient buying power |
 | `Network(reqwest::Error)` | the request never completed (DNS, connection, TLS) |
 | `Timeout(reqwest::Error)` | a time limit expired; the server may still have acted on the request |
-| `Incomplete { fetched }` | `get_orders` could not reach the end of the list |
+| `Incomplete { fetched }` | `get_orders` or `get_orders_for_symbols` could not reach the end of the list |
 | `Decode { endpoint, source }` | a success response that was not the expected JSON |
 | `Config(String)` | credentials that are not valid HTTP header values, or an invalid proxy URL |
 
