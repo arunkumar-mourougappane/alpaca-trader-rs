@@ -16,6 +16,6 @@ updates:
       time: "04:00"
     open-pull-requests-limit: 5
     ignore:
-      # dtolnay/rust-toolchain is intentionally pinned to the project MSRV (1.88)
+      # dtolnay/rust-toolchain is intentionally pinned to the project MSRV (1.89)
       # in the MSRV CI job and must not be auto-bumped by dependabot.
       - dependency-name: "dtolnay/rust-toolchain"
