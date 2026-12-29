@@ -1,7 +1,8 @@
 //! State of the trade history panel (tab 5).
-use chrono::Local;
+use chrono::Utc;
 use ratatui::widgets::TableState;
 
+use crate::market_hours::eastern;
 use crate::trades::{self, DateRange, Trade};
 use crate::types::Order;
 
@@ -64,7 +65,11 @@ impl HistoryState {
 
     /// Replace the history with trades derived from `orders`.
     pub fn set_orders(&mut self, orders: &[Order], truncated: bool) {
-        self.trades = trades::build_trades(orders, &Local);
+        self.trades = trades::build_trades(orders, &Utc);
+        // Date each fill by the market's calendar, not the machine's.
+        for trade in &mut self.trades {
+            trade.date = eastern(trade.filled_at).date_naive();
+        }
         self.truncated = truncated;
         self.loaded = true;
         self.loading = false;
@@ -201,6 +206,17 @@ mod tests {
         assert!(h.loaded && !h.loading && h.truncated);
         assert!(h.error.is_none());
         assert_eq!(h.table.selected(), Some(0));
+    }
+
+    #[test]
+    fn fills_are_dated_by_the_eastern_calendar() {
+        let mut h = HistoryState::default();
+        // 8 PM Eastern on the 29th is already the 30th in UTC.
+        h.set_orders(
+            &[order("1", "AAPL", "buy", "100", "2026-12-30T01:00:00Z")],
+            false,
+        );
+        assert_eq!(h.trades[0].date.to_string(), "2026-12-29");
     }
 
     #[test]
