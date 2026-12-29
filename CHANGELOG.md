@@ -7,6 +7,14 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
+## [Unreleased]
+
+### Removed
+
+- **Intel Mac binary** — releases after 1.3.0 no longer attach `alpaca-trader-x86_64-apple-darwin.tar.gz`. Apple Silicon is unaffected. On an Intel Mac, build from source.
+
+---
+
 ## [1.3.0] — 2026-12-29
 
 Market sessions and displayed times now follow US Eastern time, status messages no longer block one another, and the library can fetch orders by symbol. **Building now needs Rust 1.89**, and `MarketClock::market_state` gives different answers; read *Changed* before upgrading.
