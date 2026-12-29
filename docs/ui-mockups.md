@@ -198,7 +198,7 @@ Triggered by `o` from any panel. Pre-fills Symbol if a row is selected.
 **Behavior:**
 - Price field is hidden / greyed when Type = MARKET
 - Stop Price / Trail Amount + Trail Mode (Price/Percent) rows appear for Stop, Stop-Limit, and Trailing Stop types respectively
-- Extended Hours toggle is only valid for Limit + Day TIF combinations; validation blocks submission otherwise
+- Extended Hours toggle is only valid for Limit orders (Day or GTC); validation blocks submission otherwise
 - Bracket checkbox appears only for Market/Limit order types and BUY/SELL (not SellShort) side; toggling it reveals Take Profit $ and Stop Loss $ fields, plus an optional Stop Loss Limit $ (blank = market SL leg, filled = stop-limit SL leg)
 - Bracket validation enforces price direction (e.g. for a buy: TP above SL and above the limit entry price; SL below the limit entry price); a validation error keeps the modal open
 - Est. Total recalculates as Qty and Price change

@@ -11,8 +11,8 @@ use crate::app::{App, FullOrderType, OrderEntryState, OrderSide, TrailType};
 /// the first validation failure encountered.
 ///
 /// `market_open` reflects `app.clock.as_ref().map(|c| c.is_open).unwrap_or(true)`.
-/// `extended_hours_ok` is `true` when the market is in pre- or after-hours
-/// (i.e. `MarketState::PreMarket` or `MarketState::AfterHours`).
+/// `extended_hours_ok` is `true` in pre-market, after-hours and overnight
+/// (see `MarketClock::accepts_extended_hours`).
 /// DAY orders are blocked when the market is closed; GTC orders are always allowed.
 /// Extended-hours limit orders are allowed when `extended_hours_ok` is `true`.
 pub(crate) fn validate(
@@ -42,13 +42,8 @@ pub(crate) fn validate(
     }
 
     // 3. Extended-hours validation.
-    if state.extended_hours {
-        if state.order_type != FullOrderType::Limit {
-            return Some("Extended hours is only available for limit orders".into());
-        }
-        if state.gtc_order {
-            return Some("Extended hours requires DAY time-in-force".into());
-        }
+    if state.extended_hours && state.order_type != FullOrderType::Limit {
+        return Some("Extended hours is only available for limit orders".into());
     }
 
     // 4. Quantity must be a positive number (if provided).
@@ -731,15 +726,13 @@ mod tests {
     }
 
     #[test]
-    fn extended_hours_with_gtc_fails() {
+    fn extended_hours_with_gtc_passes() {
         let mut state = base_state();
+        state.order_type = FullOrderType::Limit;
+        state.price_input = "185.00".into();
         state.extended_hours = true;
         state.gtc_order = true;
-        let msg = validate(&state, dec!(10000.0), true, false).expect("should fail");
-        assert!(
-            msg.to_lowercase().contains("extended") || msg.to_lowercase().contains("day"),
-            "got: {msg}"
-        );
+        assert_eq!(validate(&state, dec!(10000.0), false, false), None);
     }
 
     // ── Bracket order ─────────────────────────────────────────────────────────

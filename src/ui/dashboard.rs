@@ -654,7 +654,10 @@ mod tests {
     #[test]
     fn header_closed_shows_hollow_glyph_and_opens_in() {
         let mut app = make_test_app();
-        app.clock = Some(clock_in(false, 40 * 3600));
+        let mut clock = clock_in(false, 40 * 3600);
+        // A Saturday, so the state does not depend on when the test runs.
+        clock.timestamp = "2000-01-01T12:00:00-05:00".into();
+        app.clock = Some(clock);
         let output = render_header_to_string(&app);
         assert!(output.contains("○ CLOSED"), "got: {output:?}");
         assert!(output.contains("opens in 1d"), "got: {output:?}");

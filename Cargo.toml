@@ -45,7 +45,6 @@ tui = [
     "dep:rpassword",
     "dep:arboard",
     "dep:keyring",
-    "dep:jiff",
 ]
 
 [dependencies]
@@ -65,6 +64,8 @@ dotenvy           = "0.15"
 anyhow            = "1"
 thiserror         = "2"
 chrono            = { version = "0.4",  features = ["serde"] }
+# US Eastern session times, with the time zone database built in
+jiff              = { version = "1",    features = ["tzdb-bundle-always"] }
 futures           = "0.3"
 tokio-util        = { version = "0.7",  features = ["rt"] }
 # Exact money amounts and typed IDs
@@ -78,7 +79,6 @@ clap       = { version = "4", features = ["derive"], optional = true }
 clap_complete = { version = "4", optional = true }
 rpassword  = { version = "7", optional = true }
 arboard    = { version = "3", optional = true }
-jiff       = { version = "1", features = ["tzdb-bundle-always"], optional = true }
 
 # Logging
 tracing            = "0.1"

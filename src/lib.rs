@@ -23,6 +23,8 @@ pub mod error;
 pub mod events;
 pub mod export;
 pub mod logging;
+#[doc(hidden)]
+pub mod market_hours;
 pub mod prefs;
 pub mod proxy;
 pub mod retry;

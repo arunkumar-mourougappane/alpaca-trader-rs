@@ -627,13 +627,7 @@ fn render_order_entry(frame: &mut Frame, area: Rect, state: &OrderEntryState, ap
     let extended_hours_ok = app
         .clock
         .as_ref()
-        .map(|cl| {
-            use crate::types::MarketState;
-            matches!(
-                cl.market_state(),
-                MarketState::PreMarket | MarketState::AfterHours
-            )
-        })
+        .map(|c| c.accepts_extended_hours())
         .unwrap_or(false);
     let ext_hours_active = state.extended_hours && show_ext_hours && extended_hours_ok;
     let market_closed_day = !market_open && !state.gtc_order && !ext_hours_active;
