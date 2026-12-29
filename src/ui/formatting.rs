@@ -1,7 +1,4 @@
-use std::sync::LazyLock;
-
-use chrono::{DateTime, FixedOffset, Offset, TimeZone, Utc};
-use jiff::{tz, Timestamp};
+pub(crate) use crate::market_hours::eastern;
 use ratatui::widgets::Cell;
 use rust_decimal::Decimal;
 
@@ -56,20 +53,6 @@ pub fn format_pct_ratio(d: Decimal) -> String {
 /// Create a styled header [`Cell`] using `c.header_style()`.
 pub fn header_cell<'a>(label: &'a str, c: &ThemeColors) -> Cell<'a> {
     Cell::from(label).style(c.header_style())
-}
-
-static NEW_YORK: LazyLock<tz::TimeZone> = LazyLock::new(|| {
-    tz::TimeZone::get("America/New_York").expect("the time zone database is built in")
-});
-
-/// `t` in US Eastern time, the time the market keeps.
-pub(crate) fn eastern<Z: TimeZone>(t: DateTime<Z>) -> DateTime<FixedOffset> {
-    // A time too far off for jiff is left in UTC.
-    let offset = Timestamp::from_second(t.timestamp())
-        .ok()
-        .and_then(|at| FixedOffset::east_opt(NEW_YORK.to_offset(at).seconds()))
-        .unwrap_or_else(|| Utc.fix());
-    t.with_timezone(&offset)
 }
 
 #[cfg(test)]

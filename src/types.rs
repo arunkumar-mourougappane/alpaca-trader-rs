@@ -2,6 +2,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::market_hours::{after_hours, eastern, overnight_start, pre_market_start};
+
 pub use rust_decimal::Decimal;
 
 /// `d` rounded to cents, halves away from zero (`1.005` is `1.01`).
@@ -466,13 +468,13 @@ pub struct MarketClock {
 /// The current trading session state derived from [`MarketClock`] fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarketState {
-    /// Primary session — 9:30 AM – 4:00 PM ET.
+    /// Primary session — 9:30 AM – 4:00 PM ET, to 1:00 PM on early-close days.
     Open,
-    /// Pre-market session — up to 4 hours before the next open.
+    /// Pre-market session — 4:00 – 9:30 AM ET.
     PreMarket,
-    /// After-hours session — between close and ~20 hours before next open.
+    /// After-hours session — 4:00 – 8:00 PM ET, 1:00 – 5:00 PM on early-close days.
     AfterHours,
-    /// Market is closed (overnight / weekend).
+    /// Market is closed (overnight / weekend / holiday).
     Closed,
 }
 
@@ -491,36 +493,75 @@ impl MarketState {
 impl MarketClock {
     /// Derive the current [`MarketState`] from the clock's fields.
     ///
-    /// Decision tree:
+    /// Session boundaries are US Eastern wall-clock times, whatever offset the
+    /// timestamps carry:
     /// 1. `is_open == true` → [`MarketState::Open`]
-    /// 2. Parse `timestamp` (current ET time) and `next_open` (next session open).
-    /// 3. `time_to_open ≤ 4 h` → [`MarketState::PreMarket`]  (pre-market starts ~4 AM)
-    /// 4. `4 h < time_to_open ≤ 20 h` → [`MarketState::AfterHours`]  (same trading day, ~4–8 PM ET)
-    /// 5. Otherwise → [`MarketState::Closed`]  (overnight / weekend gap > 20 h)
+    /// 2. `next_open` is later today → [`MarketState::PreMarket`] from 4:00 AM.
+    /// 3. `next_open` is a later day and today traded →
+    ///    [`MarketState::AfterHours`] from the close to 8:00 PM (1:00 to 5:00 PM
+    ///    on early-close days).
+    /// 4. Otherwise → [`MarketState::Closed`]
+    ///
+    /// Holidays and early closes follow the scheduled NYSE calendar, so an
+    /// unscheduled closure still reads as after-hours that evening.
     ///
     /// Falls back to [`MarketState::Closed`] when the timestamp strings cannot be parsed.
     pub fn market_state(&self) -> MarketState {
         if self.is_open {
             return MarketState::Open;
         }
-        let now = DateTime::parse_from_rfc3339(&self.timestamp).ok();
-        let next_open = DateTime::parse_from_rfc3339(&self.next_open).ok();
-        match (now, next_open) {
-            (Some(now), Some(open)) => {
-                let secs = (open - now).num_seconds();
-                if secs <= 0 {
-                    // next_open is in the past — shouldn't happen normally
-                    MarketState::Closed
-                } else if secs <= 4 * 3600 {
-                    MarketState::PreMarket
-                } else if secs <= 20 * 3600 {
-                    MarketState::AfterHours
-                } else {
-                    MarketState::Closed
-                }
+        let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok().map(eastern);
+        let (Some(now), Some(open)) = (parse(&self.timestamp), parse(&self.next_open)) else {
+            return MarketState::Closed;
+        };
+        let (today, time) = (now.date_naive(), now.time());
+        if now >= open {
+            // next_open is in the past — shouldn't happen normally
+            MarketState::Closed
+        } else if open.date_naive() == today {
+            if time >= pre_market_start() {
+                MarketState::PreMarket
+            } else {
+                MarketState::Closed
             }
-            _ => MarketState::Closed,
+        } else if after_hours(today).is_some_and(|(close, end)| (close..end).contains(&time)) {
+            MarketState::AfterHours
+        } else {
+            MarketState::Closed
         }
+    }
+
+    /// Whether an extended-hours limit order can be placed while the primary
+    /// market is shut: in pre-market, after-hours, or the overnight session.
+    ///
+    /// Overnight runs from 8:00 PM to 4:00 AM ET on nights that lead into a
+    /// trading day (Sunday night through Friday morning). Not every symbol
+    /// trades overnight; Alpaca rejects the ones that do not.
+    ///
+    /// [`MarketState`] has no overnight session and reads
+    /// [`MarketState::Closed`] during it.
+    pub fn accepts_extended_hours(&self) -> bool {
+        match self.market_state() {
+            MarketState::PreMarket | MarketState::AfterHours => true,
+            MarketState::Open => false,
+            MarketState::Closed => self.is_overnight(),
+        }
+    }
+
+    fn is_overnight(&self) -> bool {
+        let Ok(now) = DateTime::parse_from_rfc3339(&self.timestamp) else {
+            return false;
+        };
+        let now = eastern(now);
+        // The session belongs to the trading day it leads into.
+        let trade_date = if now.time() >= overnight_start() {
+            now.date_naive().succ_opt()
+        } else if now.time() < pre_market_start() {
+            Some(now.date_naive())
+        } else {
+            None
+        };
+        trade_date.is_some_and(|d| after_hours(d).is_some())
     }
 
     /// Human-readable time until the next session boundary relative to `now`:
@@ -1146,6 +1187,111 @@ mod tests {
     fn market_state_invalid_timestamp_falls_back_to_closed() {
         let clock = make_clock(false, "not-a-date", "also-bad", "2026-05-13T20:00:00Z");
         assert_eq!(clock.market_state(), MarketState::Closed);
+    }
+
+    /// The state of a shut market at Eastern wall-clock `now`, with the next
+    /// open at 9:30 on `open_day`; `offset` is that of both days.
+    fn state_at(now: &str, open_day: &str, offset: &str) -> MarketState {
+        make_clock(
+            false,
+            &format!("{now}{offset}"),
+            &format!("{open_day}T09:30:00{offset}"),
+            "2030-01-01T16:00:00-05:00",
+        )
+        .market_state()
+    }
+
+    #[test]
+    fn market_state_follows_eastern_boundaries_in_both_offsets() {
+        use MarketState::{AfterHours, Closed, PreMarket};
+        // A Tuesday in daylight saving time and one in standard time.
+        for (day, next, offset) in [
+            ("2026-07-14", "2026-07-15", "-04:00"),
+            ("2026-12-29", "2026-12-30", "-05:00"),
+        ] {
+            for (time, open_day, expected) in [
+                ("00:00:00", day, Closed),
+                ("03:59:59", day, Closed),
+                ("04:00:00", day, PreMarket),
+                ("04:27:00", day, PreMarket),
+                ("09:29:59", day, PreMarket),
+                ("16:00:00", next, AfterHours),
+                ("19:59:59", next, AfterHours),
+                ("20:00:00", next, Closed),
+                ("23:59:59", next, Closed),
+            ] {
+                let now = format!("{day}T{time}");
+                assert_eq!(state_at(&now, open_day, offset), expected, "{now}");
+            }
+        }
+    }
+
+    #[test]
+    fn market_state_early_close_shifts_after_hours() {
+        use MarketState::{AfterHours, Closed};
+        // Thursday 2026-12-24 closes at 1 PM; the next open is Monday.
+        for (time, expected) in [
+            ("12:59:59", Closed),
+            ("13:00:00", AfterHours),
+            ("16:59:59", AfterHours),
+            ("17:00:00", Closed),
+        ] {
+            let now = format!("2026-12-24T{time}");
+            assert_eq!(state_at(&now, "2026-12-28", "-05:00"), expected, "{now}");
+        }
+    }
+
+    #[test]
+    fn market_state_holiday_and_weekend_are_closed_all_day() {
+        for (day, open_day) in [("2026-11-26", "2026-11-27"), ("2026-12-26", "2026-12-28")] {
+            for time in ["05:00:00", "17:00:00"] {
+                let now = format!("{day}T{time}");
+                assert_eq!(
+                    state_at(&now, open_day, "-05:00"),
+                    MarketState::Closed,
+                    "{now}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extended_hours_orders_are_accepted_overnight_before_a_trading_day() {
+        let accepts = |now: &str| {
+            let t = format!("{now}-05:00");
+            make_clock(false, &t, "2027-01-04T09:30:00-05:00", &t).accepts_extended_hours()
+        };
+        for (now, expected) in [
+            ("2026-12-29T20:00:00", true),  // Tuesday night
+            ("2026-12-29T03:59:59", true),  // early Tuesday
+            ("2026-12-24T20:00:00", false), // the night before Christmas Day
+            ("2026-12-25T03:00:00", false), // Christmas morning
+            ("2026-12-24T17:00:00", false), // after an early-close late session
+            ("2026-11-26T20:00:00", true),  // Thanksgiving night
+            ("2026-12-18T20:00:00", false), // Friday night
+            ("2026-12-19T03:00:00", false), // Saturday morning
+            ("2026-12-20T19:59:59", false), // Sunday before 8 PM
+            ("2026-12-20T20:00:00", true),  // Sunday night
+        ] {
+            assert_eq!(accepts(now), expected, "{now}");
+        }
+    }
+
+    #[test]
+    fn market_state_reads_utc_timestamps_as_eastern() {
+        // 09:00 UTC is 4 AM in winter and 5 AM in summer; 08:59 UTC in winter
+        // is still overnight.
+        let state = |now, open| make_clock(false, now, open, open).market_state();
+        let winter = "2026-12-29T14:30:00Z";
+        assert_eq!(
+            state("2026-12-29T09:00:00Z", winter),
+            MarketState::PreMarket
+        );
+        assert_eq!(state("2026-12-29T08:59:59Z", winter), MarketState::Closed);
+        assert_eq!(
+            state("2026-07-14T08:00:00Z", "2026-07-14T13:30:00Z"),
+            MarketState::PreMarket
+        );
     }
 
     fn utc(s: &str) -> chrono::DateTime<chrono::Utc> {

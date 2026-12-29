@@ -95,6 +95,9 @@ mod events {
 mod export {
     pub use alpaca_trader_rs::export::*;
 }
+mod market_hours {
+    pub use alpaca_trader_rs::market_hours::*;
+}
 mod prefs {
     pub use alpaca_trader_rs::prefs::*;
 }

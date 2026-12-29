@@ -259,13 +259,7 @@ pub(crate) fn handle_modal_key(app: &mut App, key: crossterm::event::KeyEvent) {
                         let extended_hours_ok = app
                             .clock
                             .as_ref()
-                            .map(|c| {
-                                use crate::types::MarketState;
-                                matches!(
-                                    c.market_state(),
-                                    MarketState::PreMarket | MarketState::AfterHours
-                                )
-                            })
+                            .map(|c| c.accepts_extended_hours())
                             .unwrap_or(false);
                         if let Some(err) = crate::input::validate(
                             &state,
