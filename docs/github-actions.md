@@ -221,7 +221,7 @@ Builds and uploads pre-compiled binaries to a GitHub Release across multiple tar
 
 > **Active in this project:** `.github/workflows/release.yml` triggers on `v*` tags and
 > publishes binaries for Linux (`x86_64`), macOS on Apple Silicon, and Windows
-> (`x86_64` and `aarch64`). There is no Intel Mac binary after v1.3.0.
+> (`x86_64` and `aarch64`). There is no Intel Mac binary from v1.3.1.
 
 **Release notes are created by the workflow.** Pushing a `v*` tag first runs a
 `create-release` job, then the asset uploads:
