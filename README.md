@@ -5,7 +5,7 @@
 [![Security audit](https://github.com/arunkumar-mourougappane/alpaca-trader-rs/actions/workflows/security.yml/badge.svg)](https://github.com/arunkumar-mourougappane/alpaca-trader-rs/actions/workflows/security.yml)
 [![codecov](https://codecov.io/gh/arunkumar-mourougappane/alpaca-trader-rs/branch/main/graph/badge.svg)](https://codecov.io/gh/arunkumar-mourougappane/alpaca-trader-rs)
 [![Crates.io](https://img.shields.io/crates/v/alpaca-trader-rs.svg)](https://crates.io/crates/alpaca-trader-rs)
-![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)
+![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A terminal trading app for [Alpaca Markets](https://alpaca.markets) (`alpaca-trader`), and the Rust library it is built on (`alpaca_trader_rs`: an async REST client, domain types and WebSocket streaming). Runs on Linux, macOS and Windows.
@@ -15,7 +15,7 @@ A terminal trading app for [Alpaca Markets](https://alpaca.markets) (`alpaca-tra
 ## Install
 
 ```bash
-cargo install alpaca-trader-rs      # needs Rust 1.88+; installs `alpaca-trader`
+cargo install alpaca-trader-rs      # needs Rust 1.89+; installs `alpaca-trader`
 ```
 
 Or download a pre-built binary from the [Releases page](https://github.com/arunkumar-mourougappane/alpaca-trader-rs/releases), or build from source:

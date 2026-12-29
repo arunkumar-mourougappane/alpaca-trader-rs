@@ -33,7 +33,7 @@ An Alpaca Markets trading toolkit for Rust — ships as both an **integratable l
 
 ### Prerequisites
 
-- Rust 1.88+ (`rustup update stable`)
+- Rust 1.89+ (`rustup update stable`)
 - An Alpaca Markets account ([alpaca.markets](https://alpaca.markets)) — paper trading is free and works immediately
 
 ### 1. Clone and build
