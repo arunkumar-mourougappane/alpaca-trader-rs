@@ -7,11 +7,46 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
-## [Unreleased]
+## [1.3.0] — 2026-12-29
+
+Market sessions and displayed times now follow US Eastern time, status messages no longer block one another, and the library can fetch orders by symbol. **Building now needs Rust 1.89**, and `MarketClock::market_state` gives different answers; read *Changed* before upgrading.
 
 ### Added
 
-- **Orders by symbol** (#285) — `AlpacaClient::get_orders_for_symbols` reads every order with a status for the given symbols. With `"all"` it finds a bracket order's `held` stop-loss leg, which `"open"` leaves out, without reading the whole order history.
+- **Orders by symbol** (#285, #286) — `AlpacaClient::get_orders_for_symbols` reads every order with a status for the given symbols. With `"all"` it finds a bracket order's `held` stop-loss leg, which `"open"` leaves out, without reading the whole order history.
+- **`MarketClock::accepts_extended_hours`** (#284) — true in pre-market, after-hours and the overnight session (8 PM to 4 AM ET on nights that lead into a trading day).
+- **Extended-hours GTC limit orders** (#284) — order entry accepts them; it required DAY before.
+
+### Changed
+
+- **Minimum Rust version is 1.89**, was 1.88 (#279). `uuid` 1.27 and later require it.
+- **`MarketClock::market_state` follows Eastern wall-clock times** (#284) — pre-market is 4:00 AM to the open and after-hours 4:00–8:00 PM (1:00–5:00 PM on early-close days), on the scheduled NYSE calendar. It was worked out from the time left until the next open. An unscheduled closure still reads as after-hours that evening.
+- **`jiff` is a new dependency** (#283, #284), with its time zone database built in. The library needs it even with `default-features = false`.
+- **Times in the app are US Eastern** (#283, #284) — the header clock and date, the "Updated" time, the Orders submission time (column now "Sent ET"), the History dates (column now "Date ET") and the equity chart labels.
+
+### Fixed
+
+- **Wrong market session** (#284) — 4:00 to 5:30 AM ET showed as after-hours, and early-close days and holidays were wrong. Order entry also refused extended-hours orders overnight.
+- **The header showed local time under an "ET" label** (#273, #283), and the Orders tab showed unlabelled UTC.
+- **History and equity chart dates used the machine's time zone** (#284), so an evening fill could be dated to another day, in the History tab and its CSV export.
+- **"Loading…" never cleared and held back every later message** (#272, #282).
+- **An error could stay in the footer and hide later messages** (#282) — it now makes way, after the usual display time, when a newer message arrives, and a repeated one is not queued twice. The end of a manual refresh does not replace it.
+- **A failed clock poll was silent** (#284), leaving a stale session label on screen. It is now reported and logged.
+
+### Security
+
+- **`serde_json` updated to 1.0.157** (#279) for RUSTSEC-2026-0649, -0650 and -0659. This changes `Cargo.lock`, so library users should run `cargo update -p serde_json` in their own project.
+
+### Dependencies
+
+- `serde` 1.0.230 (1.0.229 was yanked), `uuid` 1.30.0, `thiserror` 2.0.24, `chrono` 0.4.46 and `hyper-util` 0.1.22 in `Cargo.lock` (#274–#281).
+
+### Internal
+
+- Test modules moved to the end of `config.rs` and `types.rs` for Clippy 1.101 (#279).
+- The session time rules are in a new `market_hours` module, hidden from the documentation (#284).
+
+[1.3.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.2.0...v1.3.0
 
 ---
 
