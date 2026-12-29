@@ -1,3 +1,4 @@
+use chrono::DateTime;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -6,7 +7,7 @@ use ratatui::{
 };
 
 use crate::app::{App, OrderSortCol, OrdersSubTab, SortDir};
-use crate::ui::formatting::{format_price, header_cell};
+use crate::ui::formatting::{eastern, format_price, header_cell};
 
 /// Return a header label with an ▲/▼ sort indicator appended when `active` is true.
 fn sorted_header(label: &str, active: bool, dir: SortDir) -> String {
@@ -123,7 +124,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
     let h_side = sorted_header("Side", active(OrderSortCol::Side), sort_dir);
     let h_type = sorted_header("Type", active(OrderSortCol::Type), sort_dir);
     let h_status = sorted_header("Status", active(OrderSortCol::Status), sort_dir);
-    let h_submitted = sorted_header("Submitted", active(OrderSortCol::Submitted), sort_dir);
+    let h_submitted = sorted_header("Submitted ET", active(OrderSortCol::Submitted), sort_dir);
 
     let mut header_cells = vec![
         header_cell("ID", &c),
@@ -185,9 +186,11 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
             let submitted = o
                 .submitted_at
                 .as_deref()
-                .and_then(|s: &str| s.get(11..19))
-                .unwrap_or("—")
-                .to_string();
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map_or_else(
+                    || "—".to_string(),
+                    |t| eastern(t).format("%H:%M:%S").to_string(),
+                );
 
             let mut cells = vec![
                 Cell::from(short_id).style(c.dim_style()),
@@ -228,7 +231,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
         Constraint::Length(8),
         Constraint::Length(10),
         Constraint::Min(12),
-        Constraint::Length(10),
+        Constraint::Length(12),
     ];
     if is_filled_tab {
         constraints.push(Constraint::Length(10));
@@ -804,10 +807,11 @@ mod tests {
             time_in_force: "day".into(),
         });
         let output = render_orders_to_string(&mut app);
-        // characters 11-19 of the timestamp = "14:35:00"
+        // 14:35 UTC on 15 March is 10:35 Eastern daylight time.
+        assert!(output.contains("Submitted ET"), "{output}");
         assert!(
-            output.contains("14:35:00"),
-            "expected HH:MM:SS time in Submitted column"
+            output.contains("10:35:00"),
+            "expected Eastern time in the Submitted column"
         );
     }
 

@@ -1,3 +1,7 @@
+use std::sync::LazyLock;
+
+use chrono::{DateTime, FixedOffset, Offset, TimeZone, Utc};
+use jiff::{tz, Timestamp};
 use ratatui::widgets::Cell;
 use rust_decimal::Decimal;
 
@@ -52,6 +56,20 @@ pub fn format_pct_ratio(d: Decimal) -> String {
 /// Create a styled header [`Cell`] using `c.header_style()`.
 pub fn header_cell<'a>(label: &'a str, c: &ThemeColors) -> Cell<'a> {
     Cell::from(label).style(c.header_style())
+}
+
+static NEW_YORK: LazyLock<tz::TimeZone> = LazyLock::new(|| {
+    tz::TimeZone::get("America/New_York").expect("the time zone database is built in")
+});
+
+/// `t` in US Eastern time, the time the market keeps.
+pub(crate) fn eastern<Z: TimeZone>(t: DateTime<Z>) -> DateTime<FixedOffset> {
+    // A time too far off for jiff is left in UTC.
+    let offset = Timestamp::from_second(t.timestamp())
+        .ok()
+        .and_then(|at| FixedOffset::east_opt(NEW_YORK.to_offset(at).seconds()))
+        .unwrap_or_else(|| Utc.fix());
+    t.with_timezone(&offset)
 }
 
 #[cfg(test)]
@@ -127,5 +145,17 @@ mod tests {
         // Verify the cell content is set (style is verified by the fact it compiles
         // and uses c.header_style() — style equality tested in theme tests)
         let _ = cell; // construction must not panic
+    }
+
+    #[test]
+    fn eastern_follows_daylight_saving() {
+        let at = |s: &str| {
+            let t = chrono::DateTime::parse_from_rfc3339(s).unwrap();
+            eastern(t).format("%Y-%m-%d %H:%M %:z").to_string()
+        };
+        assert_eq!(at("2026-01-15T14:30:00Z"), "2026-01-15 09:30 -05:00");
+        assert_eq!(at("2026-07-15T13:30:00Z"), "2026-07-15 09:30 -04:00");
+        // Late evening Eastern is already the next day in UTC.
+        assert_eq!(at("2026-01-16T02:00:00Z"), "2026-01-15 21:00 -05:00");
     }
 }

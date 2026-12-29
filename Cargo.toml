@@ -45,6 +45,7 @@ tui = [
     "dep:rpassword",
     "dep:arboard",
     "dep:keyring",
+    "dep:jiff",
 ]
 
 [dependencies]
@@ -77,6 +78,7 @@ clap       = { version = "4", features = ["derive"], optional = true }
 clap_complete = { version = "4", optional = true }
 rpassword  = { version = "7", optional = true }
 arboard    = { version = "3", optional = true }
+jiff       = { version = "1", features = ["tzdb-bundle-always"], optional = true }
 
 # Logging
 tracing            = "0.1"

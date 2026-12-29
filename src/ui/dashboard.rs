@@ -1,4 +1,4 @@
-use chrono::{Local, Utc};
+use chrono::{DateTime, Utc};
 use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
@@ -9,6 +9,12 @@ use ratatui::{
 
 use crate::app::{App, Tab};
 use crate::types::MarketState;
+use crate::ui::formatting::eastern;
+
+/// The header's clock and date, in Eastern time.
+fn header_time(now: DateTime<Utc>) -> String {
+    eastern(now).format("%H:%M:%S ET  %Y-%m-%d").to_string()
+}
 
 pub fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     let c = app.current_theme.colors();
@@ -48,13 +54,13 @@ pub fn render_header(frame: &mut Frame, area: Rect, app: &App) {
         .map(|s| format!("  {s}"))
         .unwrap_or_default();
 
-    let now = Local::now().format("%H:%M:%S ET  %Y-%m-%d").to_string();
+    let now = header_time(Utc::now());
 
     // Right-side indicator: spinner while fetching, or "Updated HH:MM:SS" when idle.
     let fetch_indicator = if app.pending_requests > 0 {
         format!("  {} Fetching…", app.spinner_frame())
     } else if let Some(updated_at) = app.last_updated {
-        format!("  Updated {}", updated_at.format("%H:%M:%S"))
+        format!("  Updated {}", eastern(updated_at).format("%H:%M:%S"))
     } else {
         String::new()
     };
@@ -356,6 +362,19 @@ mod tests {
         assert!(
             output.contains("Fetching"),
             "header should show 'Fetching…' while requests are in-flight; got: {output:?}"
+        );
+    }
+
+    #[test]
+    fn header_time_is_eastern_whatever_the_machine_is_set_to() {
+        let utc = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        assert_eq!(
+            header_time(utc("2026-01-16T02:43:00Z")),
+            "21:43:00 ET  2026-01-15"
+        );
+        assert_eq!(
+            header_time(utc("2026-07-15T13:30:00Z")),
+            "09:30:00 ET  2026-07-15"
         );
     }
 
