@@ -179,15 +179,6 @@ pub fn update(app: &mut App, event: Event) {
                     _ => break,
                 }
             }
-            // A persistent message that waited its turn gets the usual time on
-            // screen, then makes way for whatever is queued behind it.
-            let waiting = app.status_queue.len() > 1;
-            let ttl = app.prefs.status_ttl();
-            if let Some(front) = app.status_queue.front_mut() {
-                if waiting && front.expires_at.is_none() {
-                    front.expires_at = Some(Instant::now() + ttl);
-                }
-            }
             // Periodically re-fetch intraday bars while a symbol/position-detail modal is open.
             let detail_symbol = match &app.modal {
                 Some(Modal::SymbolDetail(s)) => Some(s.clone()),
@@ -1125,34 +1116,56 @@ mod tests {
         assert_eq!(app.current_status_text(), "");
     }
 
-    #[test]
-    fn queued_persistent_message_is_shown_before_it_can_be_replaced() {
-        let mut app = make_test_app();
-        app.push_transient_status("Submitting order…");
-        update(&mut app, Event::StatusMsg("Order error: rejected".into()));
-        update(&mut app, Event::StatusMsg("Positions error: 500".into()));
-        let queued: Vec<_> = app.status_queue.iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(
-            queued,
-            [
-                "Submitting order…",
-                "Order error: rejected",
-                "Positions error: 500"
-            ]
-        );
+    /// Lets the message on screen run out, as if its display time had passed.
+    fn expire_front(app: &mut App) {
+        let front = app.status_queue.front_mut().expect("a message on screen");
+        assert!(front.expires_at.is_some(), "{} never expires", front.text);
+        front.expires_at = Some(std::time::Instant::now());
+        update(app, Event::Tick);
     }
 
     #[test]
-    fn surfaced_persistent_message_yields_to_the_one_behind_it() {
+    fn an_error_is_not_dropped_when_newer_messages_arrive() {
         let mut app = make_test_app();
-        app.status_queue
-            .push_back(StatusMessage::persistent("Order error: rejected"));
-        app.status_queue
-            .push_back(StatusMessage::persistent("Positions error: 500"));
+        update(&mut app, Event::StatusMsg("Order error: rejected".into()));
+        update(&mut app, Event::StatusMsg("Positions error: 500".into()));
+        app.push_fill_notification("Filled AAPL");
         update(&mut app, Event::Tick);
         assert_eq!(app.current_status_text(), "Order error: rejected");
-        let expiry = app.status_queue.front().and_then(|m| m.expires_at);
-        assert!(expiry.is_some(), "it must expire so the next one is shown");
+        expire_front(&mut app);
+        assert_eq!(app.current_status_text(), "Positions error: 500");
+        expire_front(&mut app);
+        assert_eq!(app.current_status_text(), "Filled AAPL");
+    }
+
+    #[test]
+    fn a_message_queued_behind_an_error_outlasts_it() {
+        let mut app = make_test_app();
+        update(&mut app, Event::StatusMsg("Order error: rejected".into()));
+        app.push_transient_status("Submitting order…");
+        let error_ends = app.status_queue[0].expires_at.expect("superseded");
+        let next_ends = app.status_queue[1].expires_at.expect("transient");
+        assert!(next_ends >= error_ends + std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_repeated_persistent_message_is_queued_once() {
+        let mut app = make_test_app();
+        for _ in 0..3 {
+            update(&mut app, Event::StatusMsg("Account error: 500".into()));
+            update(&mut app, Event::StatusMsg("Orders error: 500".into()));
+        }
+        assert_eq!(app.status_queue.len(), 2);
+    }
+
+    #[test]
+    fn a_second_identical_confirmation_is_not_swallowed() {
+        let mut app = make_test_app();
+        update(&mut app, Event::StatusMsg("Order submitted".into()));
+        app.push_transient_status("Submitting order…");
+        update(&mut app, Event::StatusMsg("Order submitted".into()));
+        let queued: Vec<_> = app.status_queue.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(queued, ["Submitting order…", "Order submitted"]);
     }
 
     #[test]
@@ -1177,14 +1190,13 @@ mod tests {
     #[test]
     fn status_queue_cap_drops_oldest_when_full() {
         use crate::app::StatusMessage;
-        const TTL: std::time::Duration = std::time::Duration::from_secs(60);
         let mut app = make_test_app();
         for i in 0..5 {
-            app.push_status(StatusMessage::with_ttl(format!("msg{i}"), TTL));
+            app.push_status(StatusMessage::persistent(format!("msg{i}")));
         }
         assert_eq!(app.status_queue.len(), 5);
         // Pushing a 6th should drop the oldest (msg0) and keep msg1..msg5.
-        app.push_status(StatusMessage::with_ttl("msg5", TTL));
+        app.push_status(StatusMessage::persistent("msg5"));
         assert_eq!(app.status_queue.len(), 5);
         // The oldest "msg0" should be gone; the front is now "msg1".
         assert_eq!(app.current_status_text(), "msg1");
