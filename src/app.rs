@@ -27,6 +27,12 @@ impl WatchlistSelection {
 /// Maximum number of status messages held in the queue at once.
 const STATUS_QUEUE_CAP: usize = 5;
 
+/// Shown from startup (or an account switch) until the first refresh completes.
+pub const LOADING_STATUS: &str = "Loading…";
+
+/// Shown while a manual refresh runs.
+pub const REFRESHING_STATUS: &str = "Refreshing…";
+
 /// Minimum gap between equity-history samples pushed from streaming quotes.
 ///
 /// Prevents flooding `equity_history` when many quotes arrive in rapid succession.
@@ -1455,12 +1461,15 @@ impl App {
 
     /// Enqueues a status message.
     ///
-    /// If the queue is already at [`STATUS_QUEUE_CAP`], the oldest entry is
-    /// dropped from the front to make room. Persistent (no-TTL) messages that
-    /// are already at the front are not displaced — transient messages are
-    /// appended behind them so the persistent message stays visible.
+    /// A persistent (no-TTL) message on screen is replaced by the new one. If
+    /// the queue is already at [`STATUS_QUEUE_CAP`], the oldest entry is
+    /// dropped from the front to make room.
     pub fn push_status(&mut self, msg: StatusMessage) {
-        if self.status_queue.len() >= STATUS_QUEUE_CAP {
+        let replaces_front = self
+            .status_queue
+            .front()
+            .is_some_and(|m| m.expires_at.is_none());
+        if replaces_front || self.status_queue.len() >= STATUS_QUEUE_CAP {
             self.status_queue.pop_front();
         }
         self.status_queue.push_back(msg);
@@ -1473,6 +1482,11 @@ impl App {
             .front()
             .map(|m| m.text.as_str())
             .unwrap_or("")
+    }
+
+    /// Removes every queued status message with exactly this text.
+    pub fn clear_status(&mut self, text: &str) {
+        self.status_queue.retain(|m| m.text != text);
     }
 
     /// Sets a transient status message using the TTL from user preferences.
@@ -1497,6 +1511,7 @@ impl App {
     pub fn request_finished(&mut self) {
         self.pending_requests = self.pending_requests.saturating_sub(1);
         if self.pending_requests == 0 {
+            self.clear_status(LOADING_STATUS);
             self.last_updated = Some(Local::now());
         }
     }
