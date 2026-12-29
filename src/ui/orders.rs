@@ -124,7 +124,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &mut App) {
     let h_side = sorted_header("Side", active(OrderSortCol::Side), sort_dir);
     let h_type = sorted_header("Type", active(OrderSortCol::Type), sort_dir);
     let h_status = sorted_header("Status", active(OrderSortCol::Status), sort_dir);
-    let h_submitted = sorted_header("Submitted ET", active(OrderSortCol::Submitted), sort_dir);
+    let h_submitted = sorted_header("Sent ET", active(OrderSortCol::Submitted), sort_dir);
 
     let mut header_cells = vec![
         header_cell("ID", &c),
@@ -808,7 +808,7 @@ mod tests {
         });
         let output = render_orders_to_string(&mut app);
         // 14:35 UTC on 15 March is 10:35 Eastern daylight time.
-        assert!(output.contains("Submitted ET"), "{output}");
+        assert!(output.contains("Sent ET"), "{output}");
         assert!(
             output.contains("10:35:00"),
             "expected Eastern time in the Submitted column"
