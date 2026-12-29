@@ -220,8 +220,8 @@ Linux-only but simpler setup. Suitable for existing projects already using it.
 Builds and uploads pre-compiled binaries to a GitHub Release across multiple targets.
 
 > **Active in this project:** `.github/workflows/release.yml` triggers on `v*` tags and
-> publishes binaries for Linux (`x86_64`), macOS Intel, and macOS Apple Silicon.
-> Windows (`x86_64-pc-windows-msvc`) will be added once Windows TUI compatibility is verified.
+> publishes binaries for Linux (`x86_64`), macOS on Apple Silicon, and Windows
+> (`x86_64` and `aarch64`). There is no Intel Mac binary after v1.3.0.
 
 **Release notes are created by the workflow.** Pushing a `v*` tag first runs a
 `create-release` job, then the asset uploads:
@@ -253,8 +253,6 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-pc-windows-msvc
@@ -637,8 +635,6 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
           - target: aarch64-apple-darwin
             os: macos-latest
           # Add x86_64-pc-windows-msvc once Windows TUI compatibility is verified
