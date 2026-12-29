@@ -1,5 +1,6 @@
 //! Full-size equity curve, opened with `e` on the Account tab.
-use chrono::Local;
+use crate::ui::formatting::eastern;
+use chrono::DateTime;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -66,7 +67,12 @@ fn stats_line(stats: &EquityStats, app: &App) -> Line<'static> {
 /// the API sent none.
 fn x_labels(app: &App) -> [String; 2] {
     let view = &app.equity_view;
-    let label = |ts: Option<&i64>| ts.and_then(|ts| format_axis_time(*ts, view.range, &Local));
+    let label = |ts: Option<&i64>| {
+        ts.and_then(|&ts| {
+            let zone = eastern(DateTime::from_timestamp(ts, 0)?).timezone();
+            format_axis_time(ts, view.range, &zone)
+        })
+    };
     [
         label(view.timestamps.first()).unwrap_or_else(|| "start".into()),
         label(view.timestamps.last()).unwrap_or_else(|| "now".into()),

@@ -122,7 +122,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 
     let header = Row::new(vec![
-        header_cell("Date", &c),
+        header_cell("Date ET", &c),
         header_cell("Symbol", &c),
         header_cell("Side", &c),
         header_cell("Qty", &c),

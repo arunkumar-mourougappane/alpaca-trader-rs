@@ -81,8 +81,8 @@ fn fill_of(order: &Order) -> Option<(DateTime<Utc>, Decimal, Decimal)> {
 
 /// Turn closed `orders` into trades with FIFO-matched realised P&L.
 ///
-/// `tz` decides which calendar date a fill belongs to (the app passes
-/// `Local`). The result is ordered newest first. Amounts are exact decimals,
+/// `tz` decides which calendar date a fill belongs to (the app uses
+/// US Eastern). The result is ordered newest first. Amounts are exact decimals,
 /// so fractional shares match without rounding dust.
 pub fn build_trades<Tz: TimeZone>(orders: &[Order], tz: &Tz) -> Vec<Trade> {
     let mut fills: Vec<(&Order, DateTime<Utc>, Decimal, Decimal)> = orders
