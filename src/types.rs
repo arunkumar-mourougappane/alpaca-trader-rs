@@ -465,6 +465,26 @@ pub struct MarketClock {
     pub timestamp: String,
 }
 
+/// One trading day from `GET /calendar`.
+///
+/// Times are New York local time and carry no offset. The regular session
+/// times are written `HH:MM`, the extended session times `HHMM`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CalendarDay {
+    /// The trading day, `YYYY-MM-DD`.
+    pub date: String,
+    /// Regular session open, such as `09:30`.
+    pub open: String,
+    /// Regular session close: `16:00`, or earlier such as `13:00` on a half day.
+    pub close: String,
+    /// Start of extended hours, such as `0400`.
+    pub session_open: String,
+    /// End of extended hours, such as `2000`.
+    pub session_close: String,
+    /// Date trades made on this day settle, `YYYY-MM-DD`.
+    pub settlement_date: String,
+}
+
 /// The current trading session state derived from [`MarketClock`] fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarketState {

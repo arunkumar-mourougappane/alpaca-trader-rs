@@ -14,9 +14,9 @@ use crate::error::{error_message, Error, Result};
 use crate::prefs::ProxySection;
 use crate::retry::{parse_retry_after, random_u64, RetryPolicy};
 use crate::types::{
-    AccountInfo, Adjustment, Asset, BarsResponse, HistoricalBar, HistoricalBarsResponse,
-    MarketClock, MinuteBar, NewsArticle, NewsResponse, Order, OrderId, OrderRequest,
-    PortfolioHistory, Position, Snapshot, Watchlist, WatchlistId, WatchlistSummary,
+    AccountInfo, Adjustment, Asset, BarsResponse, CalendarDay, HistoricalBar,
+    HistoricalBarsResponse, MarketClock, MinuteBar, NewsArticle, NewsResponse, Order, OrderId,
+    OrderRequest, PortfolioHistory, Position, Snapshot, Watchlist, WatchlistId, WatchlistSummary,
 };
 
 /// The most orders `GET /orders` returns in one page.
@@ -703,6 +703,28 @@ impl AlpacaClient {
     pub async fn get_clock(&self) -> Result<MarketClock> {
         self.fetch(Method::GET, self.url("/clock"), NO_QUERY, None)
             .await
+    }
+
+    /// Fetch the trading days from `start` to `end` inclusive, oldest first
+    /// (`GET /calendar`). Both are `YYYY-MM-DD`.
+    ///
+    /// Weekends and holidays are left out, so the list is empty when the range
+    /// has no trading day. It is also empty for dates outside the calendar
+    /// Alpaca publishes, which does not show that the market is shut then.
+    ///
+    /// Alpaca ignores a blank `start` or `end`, leaving that side unbounded.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] with status 400 if Alpaca cannot read a date, or if `end`
+    /// is before `start`.
+    pub async fn get_calendar(&self, start: &str, end: &str) -> Result<Vec<CalendarDay>> {
+        self.fetch_or_default(
+            Method::GET,
+            self.url("/calendar"),
+            &[("start", start), ("end", end)],
+        )
+        .await
     }
 
     /// List all watchlists for the account (`GET /watchlists`).
@@ -1805,6 +1827,66 @@ mod tests {
             "vw": close + 0.5,
             "n": 500u64
         })
+    }
+
+    // ── market calendar ───────────────────────────────────────────────────
+
+    fn calendar_day(date: &str, close: &str, session_close: &str) -> serde_json::Value {
+        json!({
+            "date": date, "open": "09:30", "close": close,
+            "session_open": "0400", "session_close": session_close,
+            "settlement_date": "2024-12-02"
+        })
+    }
+
+    async fn calendar(start: &str, end: &str, body: serde_json::Value) -> Vec<CalendarDay> {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/calendar"))
+            .and(wiremock::matchers::query_param("start", start))
+            .and(wiremock::matchers::query_param("end", end))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        AlpacaClient::new(paper_config(server.uri()))
+            .get_calendar(start, end)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn get_calendar_parses_a_normal_day_and_a_half_day() {
+        let body = json!([
+            calendar_day("2024-11-27", "16:00", "2000"),
+            calendar_day("2024-11-29", "13:00", "1700"),
+        ]);
+
+        let days = calendar("2024-11-27", "2024-11-29", body).await;
+
+        assert_eq!(days.len(), 2);
+        assert_eq!(
+            (days[0].date.as_str(), days[0].close.as_str()),
+            ("2024-11-27", "16:00")
+        );
+        assert_eq!(
+            days[1],
+            CalendarDay {
+                date: "2024-11-29".into(),
+                open: "09:30".into(),
+                close: "13:00".into(),
+                session_open: "0400".into(),
+                session_close: "1700".into(),
+                settlement_date: "2024-12-02".into(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn get_calendar_parses_a_range_without_a_trading_day() {
+        for body in [json!([]), serde_json::Value::Null] {
+            assert!(calendar("2024-12-25", "2024-12-25", body).await.is_empty());
+        }
     }
 
     // ── bar adjustment ────────────────────────────────────────────────────

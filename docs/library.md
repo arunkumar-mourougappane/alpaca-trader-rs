@@ -17,8 +17,8 @@ tokio = { version = "1", features = ["full"] }
 | Module | Exposed items |
 |---|---|
 | `config` | `AlpacaConfig`, `AlpacaEnv` |
-| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_orders_for_symbols()`, `get_orders_for_symbols_after()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
-| `types` | `AccountInfo`, `Position`, `Order`, `OrderRequest`, `OrderSide`, `OrderType`, `TimeInForce`, `Adjustment`, `Quote`, `MarketClock`, `Watchlist`, `WatchlistSummary`, `Asset`, `Decimal`, `OrderId`, `WatchlistId`, `AssetId` |
+| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_orders_for_symbols()`, `get_orders_for_symbols_after()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `get_calendar()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
+| `types` | `AccountInfo`, `Position`, `Order`, `OrderRequest`, `OrderSide`, `OrderType`, `TimeInForce`, `Adjustment`, `Quote`, `MarketClock`, `CalendarDay`, `Watchlist`, `WatchlistSummary`, `Asset`, `Decimal`, `OrderId`, `WatchlistId`, `AssetId` |
 | `error` | `Error`, `Result` |
 | `retry` | `RetryPolicy` |
 | `events` | `Event` — unified event enum consumed by the TUI app |
@@ -197,6 +197,20 @@ client.remove_from_watchlist(wl.id, "TLRY").await?;
 let clock = client.get_clock().await?;
 println!("Market is open: {} | Next open: {}", clock.is_open, clock.next_open);
 ```
+
+### Read the market calendar
+
+```rust
+// One entry per trading day: weekends and holidays are absent.
+let days = client.get_calendar("2024-11-27", "2024-12-02").await?;
+for day in &days {
+    println!("{} {}–{}", day.date, day.open, day.close); // 2024-11-29 closes at 13:00
+}
+```
+
+Times are New York local time without an offset. `open` and `close` are written `HH:MM`,
+`session_open` and `session_close` `HHMM`. Dates outside the calendar Alpaca publishes
+give an empty list, and a blank date leaves that side of the range unbounded.
 
 ---
 
