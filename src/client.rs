@@ -463,6 +463,11 @@ impl AlpacaClient {
     /// than the oldest of them: Alpaca cancels a GTC order 90 days after it is
     /// created.
     ///
+    /// Do not take the bound from a bracket's entry. The stop-loss leg is
+    /// submitted slightly before the entry and keeps that time, so `after` set
+    /// to the entry's `submitted_at` leaves the stop-loss out. Use a time before
+    /// the bracket was placed.
+    ///
     /// Do not rely on the bound to leave out an order submitted at `after`
     /// itself. Alpaca compares finer times than it reports, so passing back an
     /// order's `submitted_at` can return that order again.

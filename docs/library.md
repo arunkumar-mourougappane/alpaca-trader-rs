@@ -151,9 +151,14 @@ let orders = client
 
 The bound is on `submitted_at`, not on when an order filled or last changed. A stop-loss
 may belong to a bracket submitted long ago, so reach back further than the oldest order
-that can still execute. Alpaca cancels a GTC order 90 days after it is created. Alpaca
-also compares finer times than it reports, so passing back an order's `submitted_at` can
-return that order again.
+that can still execute. Alpaca cancels a GTC order 90 days after it is created.
+
+Do not take the bound from a bracket's entry. The stop-loss leg is submitted slightly
+before the entry and keeps that time, so `after` set to the entry's `submitted_at` leaves
+the stop-loss out. Use a time before the bracket was placed.
+
+Alpaca also compares finer times than it reports, so passing back an order's
+`submitted_at` can return that order again.
 
 ### Fetch historical bars
 
