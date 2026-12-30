@@ -1,29 +1,29 @@
-# Release Notes — v1.3.1
+# Release Notes — v1.4.0
 
 **Release date:** 2026-12-29
 **MSRV:** Rust 1.89+ (unchanged)
-**Previous release:** [v1.3.0](https://github.com/arunkumar-mourougappane/alpaca-trader-rs/releases/tag/v1.3.0)
+**Previous release:** [v1.3.1](https://github.com/arunkumar-mourougappane/alpaca-trader-rs/releases/tag/v1.3.1)
 
 ---
 
 ## Overview
 
-v1.3.1 is a **packaging release with no code changes**. It is the first release without an Intel Mac binary. If you are on v1.3.0, there is nothing new to install.
+v1.4.0 lets library users **bound an order lookup by submit time**, so it need not read a symbol's whole order history. The terminal app behaves as it did in v1.3.1.
 
 ---
 
-## Removed
+## Added
 
-- **Intel Mac binary** (`alpaca-trader-x86_64-apple-darwin.tar.gz`). macOS 26 is the last release for Intel Macs.
-
-Binaries are attached for Linux (`x86_64`), macOS on Apple Silicon, and Windows (`x86_64` and `aarch64`).
+- **`AlpacaClient::get_orders_for_symbols_after(status, symbols, after)`** reads only orders submitted after an RFC 3339 time, such as `2026-03-01T00:00:00Z`.
 
 ---
 
 ## Upgrade Notes
 
-- **Intel Mac users:** stay on the v1.3.0 binary, which behaves the same, or build from source with `cargo install alpaca-trader-rs`.
-- **Library users:** nothing to change.
+- **Library users:** the change is additive. `get_orders_for_symbols` is unchanged.
+- **Do not take `after` from a bracket's entry.** The stop-loss leg is submitted slightly before the entry and keeps that time, so a bound at the entry's `submitted_at` leaves the stop-loss out. Use a time before the bracket was placed.
+- The bound is on submission time, not on when an order filled or last changed. Passing back an order's own `submitted_at` can return that order again.
+- Alpaca ignores a blank `after`, which reads the whole history.
 
 ---
 

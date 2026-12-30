@@ -7,11 +7,13 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
-## [Unreleased]
+## [1.4.0] — 2026-12-29
+
+An order lookup by symbol can be bounded by submit time.
 
 ### Added
 
-- **Orders by symbol after a time** (#290) — `AlpacaClient::get_orders_for_symbols_after` reads only orders submitted after an RFC 3339 time, so a lookup need not grow with the account's history.
+- **Orders by symbol after a time** (#290) — `AlpacaClient::get_orders_for_symbols_after` reads only orders submitted after an RFC 3339 time, so a lookup need not grow with the account's history. Do not take the bound from a bracket's entry: its stop-loss leg is submitted slightly earlier and would be left out.
 
 ---
 
@@ -23,7 +25,7 @@ A packaging release with no code changes: there is no Intel Mac binary any more.
 
 - **Intel Mac binary** (#288) — releases no longer attach `alpaca-trader-x86_64-apple-darwin.tar.gz`. Apple Silicon is unaffected. On an Intel Mac, build from source.
 
-[Unreleased]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.3.1...HEAD
+[1.4.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.3.0...v1.3.1
 
 ---
