@@ -7,7 +7,9 @@ This project does not use semantic versioning — releases are tagged by date.
 
 ---
 
-## [Unreleased]
+## [1.5.0] — 2026-12-29
+
+The library can read the market calendar.
 
 ### Added
 
@@ -33,7 +35,7 @@ A packaging release with no code changes: there is no Intel Mac binary any more.
 
 - **Intel Mac binary** (#288) — releases no longer attach `alpaca-trader-x86_64-apple-darwin.tar.gz`. Apple Silicon is unaffected. On an Intel Mac, build from source.
 
-[Unreleased]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.4.0...HEAD
+[1.5.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/arunkumar-mourougappane/alpaca-trader-rs/compare/v1.3.0...v1.3.1
 
