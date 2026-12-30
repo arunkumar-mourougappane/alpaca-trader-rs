@@ -166,6 +166,7 @@ impl AlpacaClient {
 
     // Market data
     pub async fn get_clock(&self) -> Result<MarketClock>;
+    pub async fn get_calendar(&self, start: &str, end: &str) -> Result<Vec<CalendarDay>>;
     pub async fn get_snapshots(&self, symbols: &[String]) -> Result<HashMap<String, Snapshot>>;
     pub async fn get_intraday_bars(&self, symbol: &str) -> Result<Vec<MinuteBar>>;
 
@@ -460,6 +461,7 @@ Controlled by the `--paper` CLI flag. The binary defaults to **live**. All downs
 | POST | `/v2/orders` | `submit_order(req)` |
 | DELETE | `/v2/orders/{id}` | `cancel_order(id)` |
 | GET | `/v2/clock` | `get_clock()` |
+| GET | `/v2/calendar?start=…&end=…` | `get_calendar(start, end)` |
 | GET | `/v2/watchlists` | `list_watchlists()` |
 | GET | `/v2/watchlists/{id}` | `get_watchlist(id)` |
 | POST | `/v2/watchlists/{id}` | `add_to_watchlist(id, symbol)` |

@@ -286,6 +286,8 @@ async fn poll_once_emits_account_event() {
 | `submit_order_post_body` | POST /orders | Body contains `"type"` key (serde rename from `order_type`) |
 | `cancel_order_delete_path` | DELETE /orders/{id} | Correct path constructed |
 | `get_clock_closed` | GET /clock | `is_open: false` parsed |
+| `get_calendar_parses_a_normal_day_and_a_half_day` | GET /calendar | `start`/`end` sent; early close parsed |
+| `get_calendar_parses_a_range_without_a_trading_day` | GET /calendar | Empty and `null` bodies give no days |
 | `list_watchlists_no_assets` | GET /watchlists | Summary objects have no `assets` field |
 | `get_watchlist_with_assets` | GET /watchlists/{id} | `assets` array deserialized |
 | `add_to_watchlist_body` | POST /watchlists/{id} | Body is `{"symbol":"AAPL"}` |
