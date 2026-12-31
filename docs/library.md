@@ -17,7 +17,7 @@ tokio = { version = "1", features = ["full"] }
 | Module | Exposed items |
 |---|---|
 | `config` | `AlpacaConfig`, `AlpacaEnv` |
-| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_orders_for_symbols()`, `get_orders_for_symbols_after()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `get_calendar()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
+| `client` | `Timeouts`, `AlpacaClient` — `get_account()`, `get_positions()`, `get_orders()`, `get_orders_for_symbols()`, `get_orders_for_symbols_after()`, `get_order_by_client_order_id()`, `get_historical_bars()`, `get_historical_bars_adjusted()`, `submit_order()`, `cancel_order()`, `get_clock()`, `get_calendar()`, `list_assets()`, `list_watchlists()`, `get_watchlist()`, `add_to_watchlist()`, `remove_from_watchlist()` |
 | `types` | `AccountInfo`, `Position`, `Order`, `OrderRequest`, `OrderSide`, `OrderType`, `TimeInForce`, `Adjustment`, `Quote`, `MarketClock`, `CalendarDay`, `Watchlist`, `WatchlistSummary`, `Asset`, `Decimal`, `OrderId`, `WatchlistId`, `AssetId` |
 | `error` | `Error`, `Result` |
 | `retry` | `RetryPolicy` |
@@ -211,6 +211,18 @@ for day in &days {
 Times are New York local time without an offset. `open` and `close` are written `HH:MM`,
 `session_open` and `session_close` `HHMM`. Dates outside the calendar Alpaca publishes
 give an empty list, and a blank date leaves that side of the range unbounded.
+
+### List assets
+
+```rust
+// Not paginated: one call returns every match. Fetch once and cache it.
+let assets = client.list_assets(Some("active"), Some("us_equity")).await?;
+let apple = assets.iter().filter(|a| a.name.starts_with("Apple"));
+```
+
+`None` sends no filter. Without an asset class the list holds crypto as well as US
+equities, although Alpaca documents `us_equity` as the default. An unrecognised filter
+value gives an empty list rather than an error. Searching and ranking are the caller's.
 
 ---
 

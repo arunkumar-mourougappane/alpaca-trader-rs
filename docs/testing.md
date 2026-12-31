@@ -288,6 +288,10 @@ async fn poll_once_emits_account_event() {
 | `get_clock_closed` | GET /clock | `is_open: false` parsed |
 | `get_calendar_parses_a_normal_day_and_a_half_day` | GET /calendar | `start`/`end` sent; early close parsed |
 | `get_calendar_parses_a_range_without_a_trading_day` | GET /calendar | Empty and `null` bodies give no days |
+| `list_assets_sends_only_the_filters_given` | GET /assets | A `None` filter is not sent |
+| `list_assets_parses_every_record` | GET /assets | Several records, one with an empty `exchange` |
+| `list_assets_parses_an_empty_list` | GET /assets | Empty and `null` bodies give no assets |
+| `list_assets_reports_an_error_status` | GET /assets | `Err` on 403 |
 | `list_watchlists_no_assets` | GET /watchlists | Summary objects have no `assets` field |
 | `get_watchlist_with_assets` | GET /watchlists/{id} | `assets` array deserialized |
 | `add_to_watchlist_body` | POST /watchlists/{id} | Body is `{"symbol":"AAPL"}` |
