@@ -170,6 +170,10 @@ impl AlpacaClient {
     pub async fn get_snapshots(&self, symbols: &[String]) -> Result<HashMap<String, Snapshot>>;
     pub async fn get_intraday_bars(&self, symbol: &str) -> Result<Vec<MinuteBar>>;
 
+    // Assets
+    pub async fn get_asset(&self, symbol: &str) -> Result<Asset>;
+    pub async fn list_assets(&self, status: Option<&str>, asset_class: Option<&str>) -> Result<Vec<Asset>>;
+
     // Watchlists
     pub async fn list_watchlists(&self) -> Result<Vec<WatchlistSummary>>;
     pub async fn get_watchlist(&self, id: &str) -> Result<Watchlist>;
@@ -462,6 +466,8 @@ Controlled by the `--paper` CLI flag. The binary defaults to **live**. All downs
 | DELETE | `/v2/orders/{id}` | `cancel_order(id)` |
 | GET | `/v2/clock` | `get_clock()` |
 | GET | `/v2/calendar?start=…&end=…` | `get_calendar(start, end)` |
+| GET | `/v2/assets?status=…&asset_class=…` | `list_assets(status, asset_class)` |
+| GET | `/v2/assets/{symbol}` | `get_asset(symbol)` |
 | GET | `/v2/watchlists` | `list_watchlists()` |
 | GET | `/v2/watchlists/{id}` | `get_watchlist(id)` |
 | POST | `/v2/watchlists/{id}` | `add_to_watchlist(id, symbol)` |

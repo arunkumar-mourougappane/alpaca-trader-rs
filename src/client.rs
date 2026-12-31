@@ -788,6 +788,35 @@ impl AlpacaClient {
         .await
     }
 
+    /// List the assets that match the filters (`GET /assets`).
+    ///
+    /// `status` is `"active"` or `"inactive"`, and `asset_class` is
+    /// `"us_equity"` or `"crypto"`. `None` sends no filter, which lists both
+    /// statuses and both classes: Alpaca documents `us_equity` as the default
+    /// class, but its response includes crypto too.
+    ///
+    /// A value Alpaca does not recognise gives an empty list, not an error, and
+    /// a blank one is ignored. Inactive assets can have an empty `name`.
+    ///
+    /// The endpoint is not paginated, so one call returns every match, which for
+    /// US equities is tens of thousands of records. Fetch the list once and
+    /// cache it rather than calling this for each search.
+    ///
+    /// The request timeout in [`Timeouts`] covers the whole download; raise it
+    /// with [`AlpacaClient::with_timeouts`] on a slow connection.
+    pub async fn list_assets(
+        &self,
+        status: Option<&str>,
+        asset_class: Option<&str>,
+    ) -> Result<Vec<Asset>> {
+        self.fetch_or_default(
+            Method::GET,
+            self.url("/assets"),
+            &[("status", status), ("asset_class", asset_class)],
+        )
+        .await
+    }
+
     /// Replace the entire contents of a watchlist (`PUT /watchlists/{id}`).
     ///
     /// All existing symbols are replaced with `symbols`. To rename the watchlist
@@ -1827,6 +1856,94 @@ mod tests {
             "vw": close + 0.5,
             "n": 500u64
         })
+    }
+
+    // ── asset list ────────────────────────────────────────────────────────
+
+    fn asset_record(symbol: &str, exchange: &str) -> serde_json::Value {
+        json!({
+            "id": crate::types::fixture_uuid(symbol), "symbol": symbol,
+            "name": format!("{symbol} Inc."), "exchange": exchange,
+            "class": "us_equity", "status": "active",
+            "tradable": true, "shortable": false, "fractionable": false,
+            "easy_to_borrow": false, "attributes": []
+        })
+    }
+
+    /// Call `list_assets` against a server answering `body`, and return the
+    /// assets with the query string that was sent.
+    async fn assets(
+        status: Option<&str>,
+        asset_class: Option<&str>,
+        body: serde_json::Value,
+    ) -> (Vec<Asset>, Option<String>) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/assets"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let assets = AlpacaClient::new(paper_config(server.uri()))
+            .list_assets(status, asset_class)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        (assets, requests[0].url.query().map(str::to_owned))
+    }
+
+    #[tokio::test]
+    async fn list_assets_sends_only_the_filters_given() {
+        for (status, asset_class, query) in [
+            (None, None, None),
+            (Some("active"), None, Some("status=active")),
+            (None, Some("crypto"), Some("asset_class=crypto")),
+            (
+                Some("active"),
+                Some("us_equity"),
+                Some("status=active&asset_class=us_equity"),
+            ),
+        ] {
+            let (_, sent) = assets(status, asset_class, json!([])).await;
+            assert_eq!(sent.as_deref().filter(|q| !q.is_empty()), query);
+        }
+    }
+
+    #[tokio::test]
+    async fn list_assets_parses_every_record() {
+        let body = json!([asset_record("AAPL", "NASDAQ"), asset_record("XYZ", "")]);
+
+        let (assets, _) = assets(Some("active"), None, body).await;
+
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[0].symbol, "AAPL");
+        assert_eq!(assets[1].exchange, "");
+    }
+
+    #[tokio::test]
+    async fn list_assets_parses_an_empty_list() {
+        for body in [json!([]), json!(null)] {
+            assert!(assets(None, None, body).await.0.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn list_assets_reports_an_error_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/assets"))
+            .respond_with(
+                ResponseTemplate::new(403).set_body_json(json!({"message": "forbidden."})),
+            )
+            .mount(&server)
+            .await;
+
+        let err = AlpacaClient::new(paper_config(server.uri()))
+            .list_assets(Some("active"), None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, Error::Api { status: 403, .. }), "{err:?}");
     }
 
     // ── market calendar ───────────────────────────────────────────────────
@@ -3703,6 +3820,10 @@ mod tests {
                     .map(drop),
             ),
             ("get_asset", client.get_asset("AAPL").await.map(drop)),
+            (
+                "list_assets",
+                client.list_assets(None, None).await.map(drop),
+            ),
             (
                 "replace_watchlist",
                 client
