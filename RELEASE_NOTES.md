@@ -1,29 +1,31 @@
-# Release Notes — v1.5.0
+# Release Notes — v1.6.0
 
-**Release date:** 2026-12-29
+**Release date:** 2026-12-31
 **MSRV:** Rust 1.89+ (unchanged)
-**Previous release:** [v1.4.0](https://github.com/arunkumar-mourougappane/alpaca-trader-rs/releases/tag/v1.4.0)
+**Previous release:** [v1.5.0](https://github.com/arunkumar-mourougappane/alpaca-trader-rs/releases/tag/v1.5.0)
 
 ---
 
 ## Overview
 
-v1.5.0 adds the **market calendar** to the library: which days the market trades, and when each one opens and closes. The terminal app behaves as it did in v1.4.0.
+v1.6.0 lets library users **list assets**, to search by name or check many symbols without one request per symbol. The terminal app behaves as it did in v1.5.0.
 
 ---
 
 ## Added
 
-- **`AlpacaClient::get_calendar(start, end)`** returns one `types::CalendarDay` for each trading day from `start` to `end` (`YYYY-MM-DD`). Half days show their early close.
+- **`AlpacaClient::list_assets(status, asset_class)`** returns every matching `types::Asset` (`GET /v2/assets`). A filter left as `None` is not sent.
 
 ---
 
 ## Upgrade Notes
 
 - **Library users:** the change is additive.
-- Weekends and holidays are absent from the result. Dates outside the calendar Alpaca publishes also give an empty list, which does not show that the market is shut then.
-- Alpaca ignores a blank `start` or `end`, which leaves that side of the range unbounded.
-- Times are New York local time without an offset. `open` and `close` are written `HH:MM`, `session_open` and `session_close` `HHMM`.
+- The response is not paginated and holds tens of thousands of records, so fetch it once and cache it.
+- Without an asset class the list holds crypto as well as US equities, although Alpaca documents `us_equity` as the default.
+- A filter value Alpaca does not recognise gives an empty list, not an error.
+- Inactive assets can have an empty `name`.
+- `Asset` has no `status` field, so a list read without a status filter does not say which assets are active.
 
 ---
 
